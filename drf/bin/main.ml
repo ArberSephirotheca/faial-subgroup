@@ -570,6 +570,23 @@ let main =
              global and local parameters with declared C type and ([signed] | \
              [unsigned]) annotation. Useful for writing [--assume KERNEL:...] \
              flags against the right variable names.")
+  and+ export_protocol =
+    Arg.(
+      value
+      & opt (some string) None
+      & info [ "export-protocol" ] ~docv:"FILE"
+          ~doc:
+            "Write the MAP kernel of every kernel the run analyses to $(docv) \
+             as JSON ($(b,-) for the standard output): its arrays, its \
+             variables with their types and bounds, its precondition, and its \
+             code as a tree of accesses, barriers, conditions and loops whose \
+             expressions are trees too. It is the protocol $(b,--show-map) \
+             prints, in a form a program can read without parsing expressions; \
+             the access ids are the same. The file is written before the \
+             analysis starts, and the analysis then runs as usual, so one run \
+             gives both the protocol and the verdict; add $(b,--stop-at) to \
+             skip the analysis. The format is described in \
+             documentation/protocol-json.md.")
   and+ stop_at =
     let stages =
       App.Stage.cmdliner_choices |> List.map fst |> String.concat "|"
@@ -635,7 +652,24 @@ let main =
             Pyz3.render file ~rejected ordinary
       | None -> if output_json then Jui.render else Tui.render
     in
+    let export () =
+      match export_protocol with
+      | None -> ()
+      | Some file ->
+          let json = App.export_protocol app in
+          if file = "-" then (
+            Yojson.Basic.pretty_to_channel stdout json;
+            print_newline ())
+          else
+            let oc = open_out file in
+            Fun.protect
+              ~finally:(fun () -> close_out oc)
+              (fun () ->
+                Yojson.Basic.pretty_to_channel oc json;
+                output_char oc '\n')
+    in
     let run () =
+      export ();
       if list_kernels then
         App.Listing.of_app app
         |> List.iter (fun (e : App.Listing.entry) ->

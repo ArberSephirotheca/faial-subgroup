@@ -742,6 +742,25 @@ let prepare_pre (arch : Architecture.t) (a : t) (k : Kernel.t) : Kernel.t =
   (* 1.2 optionally pin unreferenced launch dimensions to 1 *)
   |> if a.assume_dims then Protocols.Kernel.add_dim_assumptions else Fun.id
 
+(* The MAP kernel: the protocol with the launch and the user's assumptions
+   applied, before anything is rewritten for the solver. It is what
+   [--show-map] prints and what [--export-protocol] writes, so it is built
+   in one place: the kernel a tool reads from the export is the kernel the
+   analysis goes on to check. *)
+let map_stage (arch : Architecture.t) (a : t) (k : Kernel.t) : Kernel.t =
+  k |> prepare_pre arch a
+  (* 2. inline global assignments, including block_dim/grid_dim *)
+  |> Protocols.Kernel.inline_globals a.params
+  (* 2.1 inline block_id as a constant when architecture is Grid *)
+  |> (fun k ->
+  match (arch, a.block_idx_1) with
+  | Architecture.Block, Some bid ->
+      let kvs = Dim3.to_assoc ~prefix:"blockIdx." bid in
+      Protocols.Kernel.assign_globals kvs k
+  | _, _ -> k)
+  |> Protocols.Kernel.add_missing_binders
+  |> if a.only_true_data_races then Protocols.Kernel.to_ci_di else Fun.id
+
 let translate (arch : Architecture.t) (a : t) (k : Kernel.t) :
     Flatacc.Kernel.t Streamutil.stream =
   (* The "map" phase is single-kernel work (no stream), so we wrap it
@@ -752,18 +771,7 @@ let translate (arch : Architecture.t) (a : t) (k : Kernel.t) :
      stream-producing work. *)
   let k =
     Phase_timer.measure "map" (fun () ->
-        k |> prepare_pre arch a
-        (* 2. inline global assignments, including block_dim/grid_dim *)
-        |> Protocols.Kernel.inline_globals a.params
-        (* 2.1 inline block_id as a constant when architecture is Grid *)
-        |> (fun k ->
-        match (arch, a.block_idx_1) with
-        | Architecture.Block, Some bid ->
-            let kvs = Dim3.to_assoc ~prefix:"blockIdx." bid in
-            Protocols.Kernel.assign_globals kvs k
-        | _, _ -> k)
-        |> Protocols.Kernel.add_missing_binders
-        |> (if a.only_true_data_races then Protocols.Kernel.to_ci_di else Fun.id)
+        k |> map_stage arch a
         |> show_or_stop ~stop_at:a.stop_at ~stage:Stage.Map ~show:a.show_proto
              Protocols.Kernel.print
         (* 3. constant folding optimization *)
@@ -821,6 +829,28 @@ let only_kernel (a : t) (ks : kernel list) : kernel list =
       then []
       else raise (Kernel_not_found name)
   | None -> ks
+
+(* Every kernel the run would analyse, at the MAP stage, once per level the
+   run checks. A subgroup kernel is exported by the protocol its memory
+   check falls back on; what the subgroup analysis adds (collectives,
+   participation) is not part of a protocol and is not here. *)
+let export_protocol (a : t) : Yojson.Basic.t =
+  a.kernels |> only_kernel a
+  |> List.concat_map (fun (k : kernel) ->
+      let subgroup =
+        match k with Subgroup_kernel _ -> true | Ordinary_kernel _ -> false
+      in
+      List.map
+        (fun arch ->
+          Protocols.Protocol_json.kernel
+            ~extra:
+              [
+                ("level", `String (Architecture.to_string arch));
+                ("subgroup", `Bool subgroup);
+              ]
+            (map_stage arch a (kernel_protocol k)))
+        a.archs)
+  |> Protocols.Protocol_json.document
 
 let only_rejected (a : t) : Imp.Rejected_kernel.t list =
   match a.only_kernel with

@@ -11,6 +11,7 @@
    test_hoist_decls
    test_assumption
    test_assumption_parser
+   test_protocol_json
  )
  (libraries stage0 protocols protocols_parsing alcotest)
 )
