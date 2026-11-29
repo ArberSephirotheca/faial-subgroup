@@ -736,6 +736,56 @@ module Make (L : Logger) = struct
        once for the whole declaration; the element step and the byte
        conversion belong to each arm, since each arm names memory of its
        own. *)
+    (* The cell a pointer or array type is made of: one pointer level and
+       then every dimension, as [Ty.strip_array] has it, with typedefs
+       resolved at each step, since the pointer may be a typedef and what it
+       points at may be a typedef of an array. *)
+    let rec through_arrays (ty : Ty.t) : Ty.t =
+      let ty = resolve ty in
+      match ty.inner with Ty.Array a -> through_arrays a.base | _ -> ty
+    in
+
+    let cell_of (ty : Ty.t) : Ty.t =
+      let ty = resolve ty in
+      match ty.inner with
+      | Ty.Pointer p -> through_arrays p
+      | Ty.Array a -> through_arrays a.base
+      | _ -> ty
+    in
+
+    let source_cell (e : D_lang.Expr.t) : Ty.t =
+      match Variable.Map.find_opt (parse_var e) regions with
+      | Some m -> through_arrays (Memory.data_ty m)
+      | None -> cell_of (D_lang.Expr.to_type e)
+    in
+
+    (* Whether a pointer of type [ty] counts in the cells of [source]. It
+       does when it points at what [source] is declared to be made of, or
+       at what the memory behind [source] is made of: the two differ for
+       an array of records, whose memory is cells of the fields' type while
+       a pointer into it steps by the record. It does too when the pointer
+       is to the whole of [source], which is what [&g] is for an array [g]
+       and stays so when the array type is a typedef that does not resolve.
+       And it is taken to when neither side has a width: two spellings of
+       one record are then more likely than two records, and there is
+       nothing to rescale by. What is left is one side with a width and the
+       other without, or two different widths, and that is a cast. *)
+    let counts_cells_of (source : D_lang.Expr.t) (ty : Ty.t) : bool =
+      let v = cell_of ty and s = source_cell source in
+      let declared = cell_of (D_lang.Expr.to_type source) in
+      let whole = resolve (D_lang.Expr.to_type source) in
+      Ty.is_vague v || Ty.is_vague s || Ty.same_object v s
+      || Ty.same_object v declared
+      || Ty.same_object v whole
+      || (Option.is_none (Ty.width v) && Option.is_none (Ty.width s))
+    in
+
+    (* The pointer types an additive spine was written at, outermost first. *)
+    let rec spine_types : D_lang.Expr.t -> Ty.t list = function
+      | BinaryOperator b -> b.ty :: spine_types b.lhs
+      | _ -> []
+    in
+
     let infer_pointer (target : D_lang.Expr.t) (p : d_pointer) :
         Imp.Infer_pointer.t =
       let view = view_step_of target in
@@ -751,9 +801,33 @@ module Make (L : Logger) = struct
               let* offset = to_byte_offset resolve offset in
               Some (Some (Imp.Pointer.Step.make ~view ~elem), offset)
             in
-            let step, offset = Option.value scaled ~default:(None, offset) in
-            Imp.Infer_pointer.from_array (parse_var source)
-            |> Imp.Infer_pointer.shift ~offset:(infer_expr offset) ~step
+            let base = Imp.Infer_pointer.from_array (parse_var source) in
+            (match scaled with
+            | Some (step, offset) ->
+                Imp.Infer_pointer.shift ~offset:(infer_expr offset) ~step base
+            | None ->
+                (* Source units are only right while nothing between the
+                   memory and the pointer changed what a unit is. A cast to
+                   a type whose step is not known did, and then neither
+                   where the pointer lands nor how many cells an access
+                   through it covers can be said. The pointer is then taken
+                   to land anywhere, so every access through it meets every
+                   other access to the memory, which is the sound reading.
+                   The silent alternative took a 16-byte store through a
+                   pointer of unknown step for a store to one cell. *)
+                let same_units =
+                  List.for_all (counts_cells_of source)
+                    (D_lang.Expr.to_type target :: spine_types offset)
+                in
+                if same_units then
+                  Imp.Infer_pointer.shift ~offset:(infer_expr offset)
+                    ~step:None base
+                else
+                  Imp.Infer_pointer.anywhere
+                    ~label:
+                      ("view of " ^ D_lang.Expr.to_string source ^ " as "
+                      ^ Ty.to_string (D_lang.Expr.to_type target))
+                    base)
         | Choice { cond; if_true; if_false } ->
             Imp.Infer_pointer.select ~cond:(infer_expr cond)
               ~if_true:(walk if_true) ~if_false:(walk if_false)

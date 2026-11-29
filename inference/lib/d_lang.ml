@@ -1369,6 +1369,40 @@ let to_subscript : C_lang.Expr.t -> C_lang.Expr.c_array_subscript option =
     Some
       { lhs = Ident x; rhs; ty = x.ty; location = Variable.location x.name }
   in
+  (* The address as a pointer in its own right: the subscript walk binds a
+     base that is not a name to a pointer of the base's type, and that is
+     where the steps of the type are read. *)
+  let through (address : C_lang.Expr.t) : C_lang.Expr.c_array_subscript option
+      =
+    let rec spelled : C_lang.Expr.t -> Location.t = function
+      | Ident v -> Variable.location (Decl_expr.name v)
+      | BinaryOperator { lhs; _ } -> spelled lhs
+      | _ -> Location.empty
+    in
+    Some
+      {
+        lhs = address;
+        rhs = IntegerLiteral 0;
+        ty = C_lang.Expr.to_type address;
+        location = spelled address;
+      }
+  in
+  (* [*(x + n)] is [x[n]] while the sum steps as [x] does. A sum typed at
+     another pointee is what a cast leaves behind, [*((long * )x + n)], and
+     its [n] counts the other type: folding it into an index of [x] would
+     read it in [x]'s units and take the access for one cell of [x]. *)
+  let steps_as (x : Decl_expr.t) (sum : Ty.t) : bool =
+    match (Ty.element x.ty, Ty.element sum) with
+    | Some a, Some b -> Ty.is_vague a || Ty.is_vague b || Ty.same_object a b
+    | _ -> true
+  in
+  (* An additive spine that bottoms out at a name, which is the shape the
+     pointer binding can follow back to the memory it moves over. *)
+  let rec rooted : C_lang.Expr.t -> bool = function
+    | Ident _ -> true
+    | BinaryOperator { lhs; opcode = "+" | "-"; _ } -> rooted lhs
+    | _ -> false
+  in
   function
   | ArraySubscriptExpr a -> Some a
   | UnaryOperator { opcode = "*"; child = Ident x; _ } ->
@@ -1376,10 +1410,23 @@ let to_subscript : C_lang.Expr.t -> C_lang.Expr.c_array_subscript option =
   | UnaryOperator
       {
         opcode = "*";
-        child = BinaryOperator { lhs = Ident x; rhs; opcode = "+"; _ };
+        child = BinaryOperator { lhs = Ident x; rhs; opcode = "+"; ty };
         _;
-      } ->
+      }
+    when steps_as x ty ->
       cell x rhs
+  (* Every other address computed from a name: a sum retyped by a cast, and
+     a sum of more than one term, [*(x + i + j)], which no case above reads
+     and which would otherwise leave no access behind at all. *)
+  | UnaryOperator
+      {
+        opcode = "*";
+        child = BinaryOperator { opcode = "+" | "-"; _ } as address;
+        _;
+      }
+    when rooted address && Ty.is_array_or_pointer (C_lang.Expr.to_type address)
+    ->
+      through address
   | CXXOperatorCallExpr
       { func = UnresolvedLookupExpr { name = v; _ }; args = [ Ident x ]; _ }
     when Variable.name v = "operator*" ->

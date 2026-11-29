@@ -287,6 +287,22 @@ let sizeof (x : t) : int option =
   | Scalar s -> Some (Scalar.sizeof s)
   | _ -> None
 
+(* Integers wider than [Size.t] goes. The analysis has no domain for their
+   values, so they stay opaque, but how far a pointer to one steps is fixed
+   by the ABI and is all that [width] is asked. Both the builtin spellings
+   and the typedefs clang predeclares are listed, because an element type
+   is read where no typedef is resolved. Without a width here a
+   [__uint128_t *] view of an [int] array would step in [int]s, and a
+   16-byte store would be taken for a store to one cell. *)
+let wide_integers : (string * int) list =
+  [
+    ("__int128", 16);
+    ("signed __int128", 16);
+    ("unsigned __int128", 16);
+    ("__int128_t", 16);
+    ("__uint128_t", 16);
+  ]
+
 (* [width] and [sizeof] differ only on [void]: [sizeof] answers how many
    bytes a value occupies, where [void] has no answer, while [width]
    answers how far [+ 1] moves a pointer, where GNU C says one. Keep them
@@ -297,6 +313,7 @@ let width (x : t) : int option =
   | Vector v -> Some (Vector_size.to_int v.size * Scalar.sizeof v.scalar)
   | Void -> Some 1
   | Pointer _ -> Some 8
+  | Opaque s -> List.assoc_opt s wide_integers
   | _ -> None
 
 (* How far [+ 1] moves a pointer, which is one level rather than every
@@ -317,6 +334,43 @@ let cell_width (x : t) : int option =
   match x.inner with
   | Array _ | Pointer _ -> width (strip_array x)
   | _ -> None
+
+(* What one subscript or one dereference of memory of this type yields:
+   one level, like [pointee_size] and unlike [strip_array], so a row of
+   [int[4][4]] is [int[4]]. *)
+let element (x : t) : t option =
+  match x.inner with
+  | Pointer p -> Some p
+  | Array a -> Some a.base
+  | _ -> None
+
+(* A type that says nothing about the object it stands for: what clang
+   gives an expression in a template before instantiation, a deduced type,
+   one the front end could not read, or the empty spelling an array whose
+   element type is not recorded comes back as. *)
+let is_vague (x : t) : bool =
+  match x.inner with
+  | Opaque s ->
+      s = "" || s = "?" || s = "auto" || String.starts_with ~prefix:"<" s
+  | _ -> false
+
+(* Whether two types are the same type of object, qualifiers aside. The
+   same shape once names are dropped is one way to tell; the same spelling
+   is the other, and is all a typedef in element position has to go on,
+   since clang desugars a type only when the whole of it is a typedef name:
+   an access to [real_t *a] is typed [real_t] desugared to [float], while
+   the pointee read off [a]'s own type is the bare name. *)
+let same_object (x : t) (y : t) : bool =
+  let bare (t : t) : t =
+    { (unnamed t) with qualifiers = Qualifier.Set.empty }
+  in
+  let spelled (t : t) : string =
+    to_string t |> String.split_on_char ' '
+    |> List.filter (fun w ->
+        w <> "" && Option.is_none (Qualifier.of_string w))
+    |> String.concat " "
+  in
+  bare x = bare y || String.equal (spelled x) (spelled y)
 
 let to_scalar (x : t) : Scalar.t option =
   match x.inner with Scalar s -> Some s | _ -> None

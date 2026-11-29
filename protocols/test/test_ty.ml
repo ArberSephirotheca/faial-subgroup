@@ -308,6 +308,85 @@ let test_width () : unit =
       ("T", None);
     ]
 
+(* A 128-bit integer has no scalar domain, since [Size.t] stops at 64 bits,
+   and still has the width a pointer to it steps by. Without one, a
+   [__uint128_t *] view of an [int] array stepped in ints. *)
+let test_wide_integers () : unit =
+  List.iter
+    (fun given ->
+      Alcotest.(check (option int))
+        ("width " ^ given) (Some 16) (Ty.width (parse given));
+      Alcotest.(check (option int))
+        ("pointee_size " ^ given ^ " *")
+        (Some 16)
+        (Ty.pointee_size (parse (given ^ " *")));
+      Alcotest.(check string) ("to_scalar " ^ given) "-" (show_scalar (parse given)))
+    [
+      "__int128";
+      "unsigned __int128";
+      "signed __int128";
+      "__int128_t";
+      "__uint128_t";
+      "const __uint128_t";
+    ];
+  (* a wider type the table does not list stays without a width *)
+  Alcotest.(check (option int)) "width long double" None
+    (Ty.width (parse "long double"))
+
+let test_element () : unit =
+  List.iter
+    (fun (given, expected) ->
+      Alcotest.(check (option string))
+        ("element " ^ given) expected
+        (Ty.element (parse given) |> Option.map Ty.to_string))
+    [
+      ("int *", Some "int");
+      ("int **", Some "int *");
+      ("int[16]", Some "int");
+      (* one level only: a row, where [strip_array] says [int] *)
+      ("int[4][8]", Some "int[8]");
+      ("const float *", Some "const float");
+      ("int", None);
+      ("T", None);
+    ]
+
+(* The test that decides whether a cast came between a pointer and the
+   access made through it: an access to [real_t *a] is typed [real_t]
+   desugared to [float], and the pointee read off the pointer is the bare
+   name, so the spelling has to be enough. *)
+let test_same_object () : unit =
+  let check (a : Ty.t) (b : Ty.t) (expected : bool) =
+    Alcotest.(check bool)
+      ("same_object " ^ Ty.to_string a ^ " / " ^ Ty.to_string b)
+      expected (Ty.same_object a b)
+  in
+  check (parse "int") (parse "int") true;
+  check (parse "const int") (parse "int") true;
+  check (parse "volatile float") (parse "const float") true;
+  check (parse "real_t") (Ty.of_c_string ~desugared:"float" "real_t") true;
+  check (parse "const real_t") (Ty.of_c_string ~desugared:"float" "real_t") true;
+  check (parse "int") (parse "int32_t") true;
+  check (parse "int[8]") (parse "int[8]") true;
+  check (parse "int") (parse "long") false;
+  check (parse "int") (parse "unsigned int") false;
+  check (parse "char") (parse "int") false;
+  check (parse "int") (parse "__uint128_t") false;
+  check (parse "float") (parse "real_t") false;
+  check (parse "int[8]") (parse "int[4]") false
+
+let test_is_vague () : unit =
+  List.iter
+    (fun (given, expected) -> check_bool "is_vague" Ty.is_vague given expected)
+    [
+      ("<dependent type>", true);
+      ("auto", true);
+      ("?", true);
+      ("", true);
+      ("T", false);
+      ("int", false);
+      ("__uint128_t", false);
+    ]
+
 let test_pointee_size () : unit =
   List.iter
     (fun (given, expected) ->
@@ -528,6 +607,10 @@ let tests : unit Alcotest.test_case list =
     ("array element type", `Quick, test_array_type);
     ("strip_array", `Quick, test_strip_array);
     ("width", `Quick, test_width);
+    ("128-bit integers have a width", `Quick, test_wide_integers);
+    ("element", `Quick, test_element);
+    ("same_object", `Quick, test_same_object);
+    ("is_vague", `Quick, test_is_vague);
     ("pointee_size", `Quick, test_pointee_size);
     ("pointers", `Quick, test_pointers);
     ("qualifiers", `Quick, test_qualifiers);

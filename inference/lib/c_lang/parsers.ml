@@ -376,7 +376,8 @@ let rec parse_expr (j : json) : c_expr j_result =
             match c with
             | UnaryOperator { opcode = "&"; child; _ } -> child
             | _ ->
-                UnaryOperator { ty = J_type.parse ty; opcode = op; child = c })
+                let ty = J_type.parse ty in
+                UnaryOperator { ty; opcode = op; child = view_base ~view:ty c })
         | "&" -> (
             match c with
             | UnaryOperator { opcode = "*"; child; _ } -> child
@@ -410,11 +411,12 @@ let rec parse_expr (j : json) : c_expr j_result =
         with_field "inner" (cast_list_2 parse_expr parse_expr) o
       in
       let* loc = with_field "range" parse_location o in
+      let ty = J_type.parse ty in
       Ok
         (ArraySubscriptExpr
            {
-             ty = J_type.parse ty;
-             lhs;
+             ty;
+             lhs = view_base ~view:ty lhs;
              rhs;
              location = Location.set_length (Location.length loc + 1) loc;
            })

@@ -200,6 +200,36 @@ let convert (ty : Ty.t) (arg : c_expr) : c_expr =
       Convert { arg; ty }
   | _ -> arg
 
+(* [convert] drops a pointer cast and keeps its operand. That is right for
+   the address as a value and wrong once the address is read through:
+   [*(long * )a] touches eight bytes of [a], and the operand alone says
+   four. What the access reads survives as the type of the access itself,
+   so when that disagrees with what the base steps over, the base is given
+   the pointer type the access goes through. It is spelled as adding zero
+   at that type, which is the form a cast followed by arithmetic already
+   has, so the two reach the lowering as one case.
+
+   Two things are not evidence of a cast. A type that says nothing, which
+   is all an uninstantiated template may offer. And two spellings neither
+   of which has a width: an elaborated or qualified name against a plain
+   one is the same record far more often than it is two records, and with
+   no width on either side there would be nothing to rescale by anyway. *)
+let view_base ~(view : Ty.t) (base : c_expr) : c_expr =
+  match Ty.element (c_expr_to_type base) with
+  | Some elem
+    when (not (Ty.is_vague elem || Ty.is_vague view))
+         && (not (Ty.same_object elem view))
+         && (Option.is_some (Ty.width elem) || Option.is_some (Ty.width view))
+    ->
+      BinaryOperator
+        {
+          opcode = "+";
+          lhs = base;
+          rhs = IntegerLiteral 0;
+          ty = Ty.make (Ty.Pointer view);
+        }
+  | _ -> base
+
 let c_expr_compound (ty : Ty.t) (lhs : c_expr) (opcode : string)
     (rhs : c_expr) : c_expr =
   BinaryOperator

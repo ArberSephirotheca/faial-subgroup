@@ -48,21 +48,31 @@ module Offset = struct
   type t =
     | Elements of { amount : nexp }
     | Bytes of { amount : nexp; step : Step.t }
+    (* The pointer was retyped by a cast whose steps are not known, so
+       neither the cell it lands on nor how many cells an access through it
+       covers can be said. The amount is a variable nothing constrains,
+       which makes the cell any cell of the memory. It is kept apart from
+       [Elements] because what such an access stores is not the literal the
+       source wrote at the width the memory has. *)
+    | Anywhere of { amount : nexp }
 
   let elements (amount : nexp) : t = Elements { amount }
   let bytes ~(amount : nexp) ~(step : Step.t) : t = Bytes { amount; step }
+  let anywhere (amount : nexp) : t = Anywhere { amount }
   let zero : t = elements (Num 0)
 
   let amount : t -> nexp = function
-    | Elements { amount } | Bytes { amount; _ } -> amount
+    | Elements { amount } | Bytes { amount; _ } | Anywhere { amount } -> amount
 
   let is_zero : t -> bool = function
     | Elements { amount } -> amount = Num 0
     | Bytes { amount; step } -> amount = Num 0 && not (Step.is_scaled step)
+    | Anywhere _ -> false
 
   let map (f : nexp -> nexp) : t -> t = function
     | Elements { amount } -> Elements { amount = f amount }
     | Bytes { amount; step } -> Bytes { amount = f amount; step }
+    | Anywhere { amount } -> Anywhere { amount = f amount }
 
   (* An access is a byte address and a byte extent, truncated by the step of
      the array it lands on:
@@ -96,7 +106,9 @@ module Offset = struct
   let head (o : t) (index : Index.t) : Index.t =
     match o with
     | Elements { amount } when amount = Num 0 -> index
-    | Elements { amount } -> (
+    (* An unconstrained amount added to an index is still unconstrained, so
+       one cell stands for the access wherever it is and however wide. *)
+    | Elements { amount } | Anywhere { amount } -> (
         match index with
         | Index.Exact { value } -> Index.Exact { value = n_plus amount value }
         | Index.Span { first; last } ->
@@ -122,9 +134,10 @@ module Offset = struct
   let keeps_payload : t -> bool = function
     | Elements _ -> true
     | Bytes { step; _ } -> not (Step.is_scaled step)
+    | Anywhere _ -> false
 
   let is_scaled : t -> bool = function
-    | Elements _ -> false
+    | Elements _ | Anywhere _ -> false
     | Bytes { step; _ } -> Step.is_scaled step
 
   (* A lane between the shift and the access retunes it, because the axis the
@@ -137,6 +150,7 @@ module Offset = struct
   let retune ~(axis : int) ~(cells : int) : t -> t = function
     | Elements { amount } when cells = 1 -> Elements { amount }
     | Elements { amount } -> Elements { amount = n_mult amount (Num cells) }
+    | Anywhere _ as o -> o
     | Bytes _ as o when axis = 1 -> o
     | Bytes { amount; step } ->
         Bytes
@@ -149,7 +163,8 @@ module Offset = struct
           }
 
   let to_string : t -> string = function
-    | Elements { amount } | Bytes { amount; _ } -> n_to_string amount
+    | Elements { amount } | Bytes { amount; _ } | Anywhere { amount } ->
+        n_to_string amount
 end
 
 
@@ -411,4 +426,5 @@ let rec step_comment : t -> string = function
   | Shift { base; offset } -> (
       match offset with
       | Offset.Bytes { step; _ } when Step.is_scaled step -> Step.comment step
-      | Offset.Bytes _ | Offset.Elements _ -> step_comment base)
+      | Offset.Bytes _ | Offset.Elements _ | Offset.Anywhere _ ->
+          step_comment base)

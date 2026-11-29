@@ -340,6 +340,39 @@ let tests =
     (* A flat index that does not fold, so the split stands as a division
      and an unsigned modulus rather than as literals. *)
     ("racy-ptr-view-flat-symbolic.cu", [], 1);
+    (* The expression form of a view, where the cast sits at the access
+     rather than at a declaration. The parser drops the cast node, and
+     what the access reads survives as the type of the access itself, so
+     a base that steps differently is given the pointer type the access
+     goes through. The offset written after a cast counts in the type cast
+     to, and the load side is covered like the store. *)
+    ("racy-ptr-view-cast-subscript.cu", [], 1);
+    ("drf-ptr-view-cast-subscript.cu", [], 0);
+    ("racy-ptr-view-cast-deref.cu", [], 1);
+    ("racy-ptr-view-cast-offset.cu", [], 1);
+    ("racy-ptr-view-cast-read.cu", [], 1);
+    (* The same form with a record as the view. The access is seen now, so
+     the kernel is no longer answered for without it; binding the record's
+     fields to the bytes they cover is done for a declared pointer only,
+     so this one is declined rather than resolved. *)
+    ("racy-ptr-view-subscript.cu", [], 1);
+    (* A 128-bit integer has no scalar domain and still has a width, which
+     is all a pointer step needs: a view of four ints as one word. *)
+    ("racy-ptr-view-int128.cu", [], 1);
+    ("drf-ptr-view-int128.cu", [], 0);
+    (* A view at a type with no known step is taken to reach any element,
+     and gives up its payload, rather than being read in the array's own
+     units. *)
+    ("racy-ptr-view-unknown-step.cu", [], 1);
+    ("racy-ptr-view-unknown-step-payload.cu", [], 1);
+    (* What is not such a view: a pointer into an array of records, whose
+     memory is cells of the fields' type while the pointer steps by the
+     record. Nothing was retyped, so it counts in the array's units. *)
+    ("drf-ptr-record-offset.cu", [], 0);
+    (* A dereference of a sum of more than one term is an access like any
+     other: it used to match no case and leave nothing behind. *)
+    ("racy-deref-sum.cu", [], 1);
+    ("drf-deref-sum.cu", [], 0);
     (* A dereference of an address-of names the cell the address was
      taken from, and the address-of of a dereference is an address rather
      than a read. Left standing, the first pair drops a store and the
@@ -1795,10 +1828,6 @@ let unsupported : Fpath.t list =
     "racy-struct.cu";
     (* A racy example that calls a device function without array as args *)
     "racy-device-no-args.cu";
-    (* A pointer view written at the subscript rather than at a
-     declaration: the parser deletes the cast and no trace of the width
-     survives. *)
-    "racy-ptr-view-subscript.cu";
     (* A choice between two arrays passed as an argument. It has no
      spelling as a name plus an offset, which is the only thing an
      argument carries, and unlike a row it is never bound to a name of
