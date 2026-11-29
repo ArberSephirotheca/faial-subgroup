@@ -373,6 +373,16 @@ let tests =
      other: it used to match no case and leave nothing behind. *)
     ("racy-deref-sum.cu", [], 1);
     ("drf-deref-sum.cu", [], 0);
+    (* An argument's offset through a pointer to a record counts records,
+     and the callee reads it back as bytes whenever the memory is made of
+     cells of a known width, so it is converted by the record's size on
+     the way in. Left in records it was divided by the width of a cell:
+     a false alarm on the first, and with four threads a store that no
+     longer reached the cell another thread stores on the second. *)
+    ("drf-arg-record-offset.cu", [], 0);
+    ("racy-arg-record-offset.cu", [ "--blockDim=4" ], 1);
+    ("drf-arg-record-offset-fields.cu", [], 0);
+    ("racy-arg-record-offset-fields.cu", [], 1);
     (* A dereference of an address-of names the cell the address was
      taken from, and the address-of of a dereference is an address rather
      than a read. Left standing, the first pair drops a store and the

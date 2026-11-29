@@ -475,14 +475,27 @@ module Make (L : Logger) = struct
      addition happens, so a char view of [A + 5], plus 3, on an [int]
      array is 23 bytes, where reading only the outermost type would say 8.
      All-or-nothing: a node whose type has no step declines the whole
-     expression, since a partly converted offset has no unit at all. *)
-  let rec to_byte_offset (resolve : Ty.t -> Ty.t) (e : D_lang.Expr.t) :
-      D_lang.Expr.t option =
+     expression, since a partly converted offset has no unit at all.
+
+     [record_size] is how a pointer to a record gets a step, which
+     [Ty.pointee_size] cannot give since only the declaration knows how wide
+     a record is. It answers nothing unless the caller supplies it. *)
+  let rec to_byte_offset ?(record_size : Ty.t -> int option = fun _ -> None)
+      (resolve : Ty.t -> Ty.t) (e : D_lang.Expr.t) : D_lang.Expr.t option =
     let ( let* ) = Option.bind in
+    let step_of (ty : Ty.t) : int option =
+      let ty = resolve ty in
+      match Ty.pointee_size ty with
+      | Some step -> Some step
+      | None -> (
+          match Ty.element ty with
+          | Some e when not (Ty.is_array e) -> record_size (resolve e)
+          | _ -> None)
+    in
     match e with
     | BinaryOperator b ->
-        let* lhs = to_byte_offset resolve b.lhs in
-        let* step = b.ty |> resolve |> Ty.pointee_size in
+        let* lhs = to_byte_offset ~record_size resolve b.lhs in
+        let* step = step_of b.ty in
         let rhs : D_lang.Expr.t =
           if step = 1 then b.rhs
           else
@@ -497,7 +510,7 @@ module Make (L : Logger) = struct
         let e : D_lang.Expr.t = BinaryOperator { b with lhs; rhs } in
         Some e
     | Ident x ->
-        let* _ = Decl_expr.ty x |> resolve |> Ty.pointee_size in
+        let* _ = step_of (Decl_expr.ty x) in
         Some e
     | IntegerLiteral _ -> Some e
     | _ -> None
@@ -910,9 +923,28 @@ module Make (L : Logger) = struct
           Skip
     in
 
+    (* An argument's offset is read back where the call is inlined, and it
+       is read as bytes there whenever the memory on both sides is made of
+       cells of a known width. So it has to be bytes here in that case too,
+       and for a pointer to a record that takes the record's size: without
+       it the offset stayed in records while the other side divided it by
+       the width of a cell, which halved the offset of every
+       [__nv_bfloat16 *] argument. The record's size is only used when the
+       cells of the memory the argument names have a width, which is when
+       the other side reads bytes. *)
     let byte_arg (a : D_lang.Expr.t) : D_lang.Expr.t =
+      let rec root : D_lang.Expr.t -> D_lang.Expr.t option = function
+        | Ident _ as e -> Some e
+        | BinaryOperator b -> root b.lhs
+        | _ -> None
+      in
+      let record_size (ty : Ty.t) : int option =
+        match Option.bind (root a) elem_step_of with
+        | Some _ -> Context.record_size ty ctx
+        | None -> None
+      in
       if a |> D_lang.Expr.to_type |> resolve |> Ty.is_array_or_pointer then
-        Option.value (to_byte_offset resolve a) ~default:a
+        Option.value (to_byte_offset ~record_size resolve a) ~default:a
       else a
     in
 
