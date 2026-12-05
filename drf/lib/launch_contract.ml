@@ -24,8 +24,6 @@ type t = {
   template_domains : template_domain list;
   shape_contract : Launch_contract_generator.shape_contract;
   block_dim : Dim3.t option;
-  symbolic_dimension_carrier :
-    Launch_contract_generator.solve_tri_symbolic_dimension_carrier option;
 }
 
 type error =
@@ -139,7 +137,6 @@ let of_launch_contract_row (row : Launch_contract_generator.launch_contract_row)
     template_domains = row.launch_template_domains;
     shape_contract = row.launch_shape_contract;
     block_dim = dim3_option_of_list row.launch_row_id row.launch_block_dim;
-    symbolic_dimension_carrier = row.launch_symbolic_dimension_carrier;
   }
 
 let catalog_rows : t list =
@@ -167,10 +164,6 @@ let block_dim (contract : t) : Dim3.t =
       invalid_arg
         ("launch contract row " ^ contract.row_id
        ^ " does not carry a concrete blockDim")
-
-let symbolic_dimension_carrier (contract : t) :
-    Launch_contract_generator.solve_tri_symbolic_dimension_carrier option =
-  contract.symbolic_dimension_carrier
 
 let required_params (contract : t) : (string * int) list =
   contract.template_bindings
