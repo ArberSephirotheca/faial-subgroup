@@ -20,3 +20,6 @@
 
 # Python bytecode cache from running --pyz3 output modules
 /__pycache__/
+
+# Evaluation and campaign outputs stay out of the source tree
+/generated/
