@@ -17,7 +17,9 @@ opam exec --switch=. -- dune runtest           # full suite
   Run it before each commit.
 - The full suite also runs the CUDA examples and needs a working
   `cu-to-json` on `PATH`. Run it when a change touches source extraction,
-  routing, or CLI output.
+  routing, or CLI output. Build the translator from the
+  `third_party/c-to-json` submodule as the README shows; do not use another
+  c-to-json version to judge example results.
 - The launch-manifest suite needs the external evaluation archive; see
   [drf/README.md](drf/README.md#build-and-test).
 - `dune build` regenerates `faial.opam` from `dune-project`. Commit both.
@@ -30,6 +32,8 @@ opam exec --switch=. -- dune runtest           # full suite
   and update it in the same change.
 - `inference/` extracts sources ([inference/README.md](inference/README.md)).
   `protocols/` holds shared expressions and the Z3 encoding.
+- `third_party/c-to-json` is the CUDA translator, a submodule pinned to the
+  `faial-subgroup-toolchain` branch of github.com/ArberSephirotheca/c-to-json.
 - `examples/drf/` holds CUDA fixtures. `examples/drf/test.ml` lists each
   fixture with its flags and expected exit code.
 - `documentation/` holds notes; [documentation/README.md](documentation/README.md)
