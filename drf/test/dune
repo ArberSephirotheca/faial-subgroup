@@ -16,3 +16,11 @@
  (action
   (setenv FAIAL_LAUNCH_ARTIFACT_ROOT %{env:FAIAL_LAUNCH_ARTIFACT_ROOT=}
    (run ./test_launch_contract_manifest.exe test launch_contract_manifest))))
+
+; cmdliner prints an error into --help for an unescaped markup character
+; in a doc string; the help text must have none.
+(rule
+ (alias runtest)
+ (deps ../bin/main.exe)
+ (action
+  (run sh -c "! ../bin/main.exe --help=plain 2>&1 | grep 'cmdliner error'")))
