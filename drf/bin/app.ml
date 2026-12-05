@@ -1082,15 +1082,6 @@ let run (a : t) : App_analysis.t list =
         then Some precondition
         else None
     in
-    (match
-       Drf.Symbolic_launch_evidence.maybe_write_artifacts
-         ~filename:(List.hd a.filenames) ~contract:a.launch_contract
-         ~kernel:subgroup ~globals:subgroup.memory_globals ~config
-     with
-    | Ok () -> ()
-    | Error error ->
-        Logger.Colors.error (fun () -> error);
-        exit 2);
     let primary_memory =
       let globals = subgroup.memory_globals in
       kernel
