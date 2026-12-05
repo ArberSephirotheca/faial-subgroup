@@ -353,9 +353,7 @@ shape dimensions, template constants, block dimensions, grid dimensions, and
 kernel-specific relations such as `C / H = HEAD_SIZE`.
 
 `drf/lib/launch_contract.ml` and
-`drf/lib/launch_contract_generator.ml` hold these contracts and candidate
-carriers. A candidate carrier is intentionally not a proof: it names the
-exact facts needed before obligations can be generated.
+`drf/lib/launch_contract_generator.ml` hold these contracts.
 
 ## Comparison With The Paper Formalization
 
@@ -434,7 +432,7 @@ faial/drf/lib/subgroup_solver.ml
 
 faial/drf/lib/launch_contract.ml
 faial/drf/lib/launch_contract_generator.ml
-  Guarded launch/template/shape contracts and candidate carrier records.
+  Guarded launch/template/shape contracts.
 
 faial/drf/bin/analysis.ml
   Analysis result variants and composition of memory DRF with subgroup

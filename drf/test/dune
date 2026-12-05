@@ -11,10 +11,6 @@
  (libraries stage0 protocols inference drf alcotest yojson))
 
 (rule
- (alias runtest)
- (action (run ./test_launch_contract_manifest.exe test launch_contract_guards)))
-
-(rule
  (alias runtest-launch-manifest)
  (deps (universe))
  (action

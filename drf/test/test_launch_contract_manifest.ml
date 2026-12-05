@@ -536,59 +536,6 @@ let check_generated_source_branch_matches_manifest rows row generated =
         false
         (List.mem if_condition generated.row_shape_preconditions)
 
-let source_branch_from_manifest rows row generated =
-  let generated_contract = generated.Launch_contract_generator.contract in
-  match generated.Launch_contract_generator.source_branch with
-  | Launch_contract_generator.Guarded_if_branch _ ->
-      Launch_contract_generator.Guarded_if_branch
-        { condition = manifest_branch_condition row }
-  | Launch_contract_generator.Else_branch_after _ ->
-      let guard_row =
-        find_row rows (guarded_if_row_id_for_else generated_contract.row_id)
-      in
-      Launch_contract_generator.Else_branch_after
-        { if_condition = manifest_branch_condition guard_row }
-
-let generated_manifest_facts root rows row generated =
-  let generated_contract = generated.Launch_contract_generator.contract in
-  let manifest_kernel = string_field "kernel_or_template" row in
-  let artifact =
-    row |> field "evidence_artifact" |> field generated.evidence_artifact_key
-  in
-  let summary =
-    Json.from_file (repo_path root (string_field "summary" artifact))
-  in
-  {
-    Launch_contract_generator.row_id = row_id row;
-    family_candidates =
-      Launch_contract_generator.family_candidates_of_manifest_kernel
-        manifest_kernel;
-    manifest_kernel = Some manifest_kernel;
-    parsed_kernel = Some (summary_parsed_kernel summary);
-    template_arg =
-      Some (row |> field "concrete_template_args" |> string_field "value");
-    template_value = Some generated_contract.template_value;
-    block_dim_source = Some (string_field "block_dim_source" row);
-    grid_dim_source = Some (string_field "grid_dim_source" row);
-    source_branch = Some (source_branch_from_manifest rows row generated);
-    dynamic_shared_memory = Some (string_field "dynamic_shared_memory" row);
-    evidence_artifact_key =
-      (if
-         Option.is_some
-           (row |> field "evidence_artifact"
-           |> field_opt generated.evidence_artifact_key)
-       then Some generated.evidence_artifact_key
-       else None);
-    timeout_ms = Some (int_field "timeout_ms" artifact);
-  }
-
-let check_generated_validation_guard root rows row generated =
-  let facts = generated_manifest_facts root rows row generated in
-  match Launch_contract_generator.validate_manifest_facts generated facts with
-  | Ok () -> ()
-  | Error error ->
-      Alcotest.fail (Launch_contract_generator.validation_error_to_string error)
-
 let check_generated_shape_preconditions_match_manifest row generated =
   let generated_contract = generated.Launch_contract_generator.contract in
   let exact_block_precondition =
@@ -653,7 +600,6 @@ let check_generated_row_matches_manifest root rows generated =
   let artifact =
     row |> field "evidence_artifact" |> field generated.evidence_artifact_key
   in
-  check_generated_validation_guard root rows row generated;
   Alcotest.(check int)
     (generated_contract.row_id ^ " artifact timeout")
     generated.timeout_ms
@@ -825,137 +771,37 @@ let test_generated_rows_match_manual_catalog_and_manifest () =
     (check_generated_row_matches_manifest root rows)
     Launch_contract_generator.all
 
-let generated_row row_id =
-  match Launch_contract_generator.of_row_id row_id with
-  | Ok row -> row
-  | Error error ->
-      Alcotest.fail (Launch_contract_generator.error_to_string error)
-
-let valid_manifest_facts_for_generated root rows generated =
-  let row = find_row rows generated.Launch_contract_generator.contract.row_id in
-  generated_manifest_facts root rows row generated
-
 let selected_generated_row row_id =
-  match Launch_contract_generator.selected_of_row_id row_id with
-  | Ok row -> row
-  | Error error ->
-      Alcotest.fail (Launch_contract_generator.error_to_string error)
+  match
+    List.filter
+      (fun row ->
+        String.equal row.Launch_contract_generator.selected_row_id row_id)
+      Launch_contract_generator.selected_rows
+  with
+  | [ row ] -> row
+  | rows -> failf "expected one selected row %s, got %d" row_id (List.length rows)
+
+let solve_tri_symbolic_row_spec row =
+  let kind =
+    match row.Launch_contract_generator.solve_tri_symbolic_row_kind with
+    | Launch_contract_generator.Symbolic_lookup_anchor -> "lookup_anchor"
+    | Launch_contract_generator.Symbolic_unpromoted_candidate ->
+        "unpromoted_candidate"
+  in
+  row.Launch_contract_generator.solve_tri_symbolic_row_id ^ ":K="
+  ^ string_of_int row.Launch_contract_generator.solve_tri_symbolic_k_template
+  ^ ":" ^ kind
 
 let solve_tri_seed_row_ids rows =
   rows
   |> List.map (fun row -> row.Launch_contract_generator.solve_tri_row_id)
   |> sorted
 
-let selected_generated_manifest_facts row selected =
-  let manifest_kernel = string_field "kernel_or_template" row in
-  {
-    Launch_contract_generator.selected_fact_row_id = row_id row;
-    selected_family_candidates =
-      Launch_contract_generator.selected_family_candidates_of_manifest_kernel
-        manifest_kernel;
-    selected_fact_manifest_kernel = Some manifest_kernel;
-    selected_fact_source_file = Some (string_field "source_file" row);
-    selected_fact_source_kernel_family =
-      Some selected.Launch_contract_generator.selected_source_kernel_family;
-    selected_fact_parsed_kernel =
-      Some selected.Launch_contract_generator.selected_parsed_kernel;
-    selected_fact_template_arg =
-      Some (row |> field "concrete_template_args" |> string_field "value");
-    selected_fact_block_dim_source = Some (string_field "block_dim_source" row);
-    selected_fact_grid_dim_source = Some (string_field "grid_dim_source" row);
-    selected_fact_source_branch_conditions =
-      Some selected.Launch_contract_generator.selected_source_branch_conditions;
-    selected_fact_dynamic_shared_memory =
-      Some (string_field "dynamic_shared_memory" row);
-    selected_fact_feature_class = Some (string_field "feature_class" row);
-    selected_fact_required_semantics =
-      Some (string_list_field "required_semantics" row);
-    selected_fact_drf_status = Some (string_field "drf_status" row);
-    selected_fact_artifact_status = Some (string_field "artifact_status" row);
-    selected_fact_preprocessing_profile =
-      Some selected.Launch_contract_generator.selected_preprocessing_profile;
-    selected_fact_extraction_fixture =
-      Some selected.Launch_contract_generator.selected_extraction_fixture;
-    selected_fact_subgroup_helper =
-      Some selected.Launch_contract_generator.selected_subgroup_helper;
-    selected_fact_subgroup_size =
-      Some selected.Launch_contract_generator.selected_subgroup_size;
-    selected_fact_concrete_block_dim =
-      Some selected.Launch_contract_generator.selected_concrete_block_dim;
-    selected_fact_evidence_artifact_key =
-      Some selected.Launch_contract_generator.selected_evidence_artifact_key;
-    selected_fact_timeout_ms =
-      Some selected.Launch_contract_generator.selected_timeout_ms;
-  }
-
-let selected_pre_promotion_manifest_facts row selected =
-  let facts = selected_generated_manifest_facts row selected in
-  {
-    facts with
-    selected_fact_required_semantics =
-      Some selected.Launch_contract_generator.selected_required_semantics;
-    selected_fact_drf_status = Some "not_attempted";
-    selected_fact_artifact_status = Some "none";
-    selected_fact_preprocessing_profile =
-      Some selected.Launch_contract_generator.selected_preprocessing_profile;
-    selected_fact_extraction_fixture =
-      Some selected.Launch_contract_generator.selected_extraction_fixture;
-    selected_fact_timeout_ms =
-      Some selected.Launch_contract_generator.selected_timeout_ms;
-  }
-
-let symbolic_k_guard_facts guard =
-  {
-    Launch_contract_generator.symbolic_fact_family_candidates =
-      [ Launch_contract_generator.Solve_tri_fast ];
-    symbolic_fact_source_file =
-      Some guard.Launch_contract_generator.symbolic_guard_source_file;
-    symbolic_fact_source_kernel_family =
-      Some guard.Launch_contract_generator.symbolic_guard_source_kernel_family;
-    symbolic_fact_n_template =
-      Some guard.Launch_contract_generator.symbolic_guard_n_template;
-    symbolic_fact_k_parameter =
-      Some guard.Launch_contract_generator.symbolic_guard_k_parameter;
-    symbolic_fact_k_source =
-      Some guard.Launch_contract_generator.symbolic_guard_k_source;
-    symbolic_fact_candidate_rows =
-      Some
-        (List.map Launch_contract_generator.solve_tri_symbolic_row_spec
-           guard.Launch_contract_generator.symbolic_guard_candidate_rows);
-    symbolic_fact_lookup_anchor_row_ids =
-      Some guard.Launch_contract_generator.symbolic_guard_lookup_anchor_row_ids;
-    symbolic_fact_unpromoted_row_ids =
-      Some guard.Launch_contract_generator.symbolic_guard_unpromoted_row_ids;
-    symbolic_fact_excluded_row_ids =
-      Some guard.Launch_contract_generator.symbolic_guard_excluded_row_ids;
-    symbolic_fact_block_dim_relation =
-      Some guard.Launch_contract_generator.symbolic_guard_block_dim_relation;
-    symbolic_fact_dynamic_shared_memory =
-      Some guard.Launch_contract_generator.symbolic_guard_dynamic_shared_memory;
-    symbolic_fact_subgroup_helper =
-      Some guard.Launch_contract_generator.symbolic_guard_subgroup_helper;
-    symbolic_fact_subgroup_size =
-      Some guard.Launch_contract_generator.symbolic_guard_subgroup_size;
-    symbolic_fact_route_owner =
-      Some guard.Launch_contract_generator.symbolic_guard_route_owner;
-  }
-
-let check_selected_validation_guard row selected =
-  let facts = selected_pre_promotion_manifest_facts row selected in
-  match
-    Launch_contract_generator.validate_selected_manifest_facts selected facts
-  with
-  | Ok () -> ()
-  | Error error ->
-      Alcotest.fail (Launch_contract_generator.validation_error_to_string error)
-
 let test_l117_exact_production_promotion () =
   let root = repo_root () in
   let manifest = load_manifest root in
   let rows = manifest_rows manifest in
   let row = find_row rows "L117" in
-  let selected = selected_generated_row "L117" in
-  check_selected_validation_guard row selected;
   let contract =
     Launch_contract.of_row_id "L117" |> function
     | Ok contract -> contract
@@ -1035,8 +881,6 @@ let test_l118_exact_production_promotion () =
   let manifest = load_manifest root in
   let rows = manifest_rows manifest in
   let row = find_row rows "L118" in
-  let selected = selected_generated_row "L118" in
-  check_selected_validation_guard row selected;
   let contract =
     Launch_contract.of_row_id "L118" |> function
     | Ok contract -> contract
@@ -1187,8 +1031,7 @@ let test_selected_l117_generated_facts_match_h516_evidence () =
     (string_contains source_excerpt "if (n == 64)");
   Alcotest.(check bool)
     "H516 source excerpt records k case" true
-    (string_contains source_excerpt "case 32:");
-  check_selected_validation_guard row selected
+    (string_contains source_excerpt "case 32:")
 
 let test_selected_l118_generated_facts_match_s406_schema () =
   let root = repo_root () in
@@ -1260,8 +1103,7 @@ let test_selected_l118_generated_facts_match_s406_schema () =
   assert_existing_repo_file root "canonical L118 preprocessing profile"
     (string_field "preprocessing_profile" row);
   assert_existing_repo_file root "canonical L118 extraction fixture"
-    (string_field "extraction_fixture" row);
-  check_selected_validation_guard row selected
+    (string_field "extraction_fixture" row)
 
 let test_solve_tri_family_contract_manifest_boundaries () =
   let root = repo_root () in
@@ -1302,7 +1144,7 @@ let test_solve_tri_family_contract_manifest_boundaries () =
       "L125:K=2:unpromoted_candidate";
       "L126:K=1:unpromoted_candidate";
     ]
-    (List.map Launch_contract_generator.solve_tri_symbolic_row_spec
+    (List.map solve_tri_symbolic_row_spec
        family.Launch_contract_generator.solve_tri_symbolic_k_rows);
   Alcotest.(check (list string))
     "selected rows are family lookup rows" [ "L117"; "L118" ]
@@ -1344,317 +1186,6 @@ let test_solve_tri_family_contract_manifest_boundaries () =
       | Error error -> failf "%s" (Launch_contract.error_to_string error))
     (family.Launch_contract_generator.solve_tri_unpromoted_row_ids
    @ family.Launch_contract_generator.solve_tri_excluded_row_ids)
-
-let test_solve_tri_symbolic_k_guard_consumption_and_blocker () =
-  let root = repo_root () in
-  let rows = load_manifest root |> manifest_rows in
-  let guard = Launch_contract_generator.solve_tri_symbolic_k_guard in
-  let facts = symbolic_k_guard_facts guard in
-  (match
-     Launch_contract_generator.validate_solve_tri_symbolic_k_guard guard facts
-   with
-  | Ok () -> ()
-  | Error error ->
-      failf "symbolic K guard rejected valid facts: %s"
-        (Launch_contract_generator.validation_error_to_string error));
-  Alcotest.(check string)
-    "symbolic route owner" "Memory_event.Subgroup_obligation"
-    guard.Launch_contract_generator.symbolic_guard_route_owner;
-  Alcotest.(check string)
-    "symbolic K parameter" "K"
-    guard.Launch_contract_generator.symbolic_guard_k_parameter;
-  Alcotest.(check string)
-    "symbolic block relation" "blockDim = [32, K, 1]"
-    guard.Launch_contract_generator.symbolic_guard_block_dim_relation;
-  List.iter
-    (fun row_id ->
-      let row = find_row rows row_id in
-      Alcotest.(check string)
-        (row_id ^ " symbolic neighbor remains unpromoted")
-        "not_attempted"
-        (string_field "drf_status" row);
-      match Launch_contract.of_row_id row_id with
-      | Error (Launch_contract.Unknown_row actual) ->
-          Alcotest.(check string) (row_id ^ " absent from lookup") row_id actual
-      | Ok _ -> failf "%s unexpectedly became a lookup row" row_id
-      | Error error -> failf "%s" (Launch_contract.error_to_string error))
-    guard.Launch_contract_generator.symbolic_guard_unpromoted_row_ids;
-  List.iter
-    (fun row_id ->
-      let row = find_row rows row_id in
-      Alcotest.(check string)
-        (row_id ^ " excluded row remains unpromoted")
-        "not_attempted"
-        (string_field "drf_status" row))
-    guard.Launch_contract_generator.symbolic_guard_excluded_row_ids;
-  let dump =
-    String.concat "\n"
-      (Launch_contract_generator.symbolic_obligation_blocker_lines
-         Launch_contract_generator.solve_tri_symbolic_k_obligation_blocker)
-  in
-  Alcotest.(check bool)
-    "blocker dump contains K" true
-    (string_contains dump "symbolic_parameter: K");
-  Alcotest.(check bool)
-    "blocker dump contains route owner" true
-    (string_contains dump "Memory_event.Subgroup_obligation");
-  Alcotest.(check bool)
-    "blocker dump explains launch-contract provenance" true
-    (string_contains dump "provenance rather than solver input")
-
-let check_symbolic_k_missing_validation_field label field guard facts =
-  match
-    Launch_contract_generator.validate_solve_tri_symbolic_k_guard guard facts
-  with
-  | Ok () -> failf "%s: expected validation failure" label
-  | Error (Launch_contract_generator.Missing_field { field = actual; _ }) ->
-      Alcotest.(check string) label field actual
-  | Error error ->
-      failf "%s: unexpected validation error: %s" label
-        (Launch_contract_generator.validation_error_to_string error)
-
-let check_symbolic_k_field_mismatch label field guard facts =
-  match
-    Launch_contract_generator.validate_solve_tri_symbolic_k_guard guard facts
-  with
-  | Ok () -> failf "%s: expected validation failure" label
-  | Error (Launch_contract_generator.Field_mismatch { field = actual; _ }) ->
-      Alcotest.(check string) label field actual
-  | Error error ->
-      failf "%s: unexpected validation error: %s" label
-        (Launch_contract_generator.validation_error_to_string error)
-
-let test_solve_tri_symbolic_k_guard_fails_closed_on_missing_facts () =
-  let guard = Launch_contract_generator.solve_tri_symbolic_k_guard in
-  let facts = symbolic_k_guard_facts guard in
-  check_symbolic_k_missing_validation_field "missing symbolic K parameter"
-    "k_parameter" guard
-    { facts with symbolic_fact_k_parameter = None };
-  check_symbolic_k_missing_validation_field "missing symbolic K candidate rows"
-    "candidate_rows" guard
-    { facts with symbolic_fact_candidate_rows = None };
-  check_symbolic_k_missing_validation_field "missing symbolic subgroup size"
-    "subgroup_size" guard
-    { facts with symbolic_fact_subgroup_size = None };
-  check_symbolic_k_field_mismatch "mismatched symbolic N" "n_template" guard
-    { facts with symbolic_fact_n_template = Some 128 };
-  check_symbolic_k_field_mismatch "mismatched symbolic block relation"
-    "block_dim_relation" guard
-    {
-      facts with
-      symbolic_fact_block_dim_relation = Some "blockDim = [32, 16, 1]";
-    };
-  check_symbolic_k_field_mismatch "missing excluded sentinel row"
-    "excluded_rows" guard
-    { facts with symbolic_fact_excluded_row_ids = Some [ "L116"; "L127" ] };
-  check_symbolic_k_field_mismatch "neighbor cannot become lookup anchor"
-    "lookup_anchor_rows" guard
-    {
-      facts with
-      symbolic_fact_lookup_anchor_row_ids = Some [ "L117"; "L118"; "L119" ];
-    };
-  check_symbolic_k_field_mismatch "route owner must remain subgroup obligation"
-    "route_owner" guard
-    { facts with symbolic_fact_route_owner = Some "task-local-report" }
-
-let check_selected_missing_validation_field label field selected facts =
-  match
-    Launch_contract_generator.validate_selected_manifest_facts selected facts
-  with
-  | Ok () -> failf "%s: expected validation failure" label
-  | Error (Launch_contract_generator.Missing_field { field = actual; _ }) ->
-      Alcotest.(check string) label field actual
-  | Error error ->
-      failf "%s: unexpected validation error: %s" label
-        (Launch_contract_generator.validation_error_to_string error)
-
-let check_selected_field_mismatch label field selected facts =
-  match
-    Launch_contract_generator.validate_selected_manifest_facts selected facts
-  with
-  | Ok () -> failf "%s: expected validation failure" label
-  | Error (Launch_contract_generator.Field_mismatch { field = actual; _ }) ->
-      Alcotest.(check string) label field actual
-  | Error error ->
-      failf "%s: unexpected validation error: %s" label
-        (Launch_contract_generator.validation_error_to_string error)
-
-let test_selected_l117_validation_fails_closed_on_missing_facts () =
-  let root = repo_root () in
-  let rows = load_manifest root |> manifest_rows in
-  let row = find_row rows "L117" in
-  let selected = selected_generated_row "L117" in
-  let facts = selected_pre_promotion_manifest_facts row selected in
-  check_selected_missing_validation_field "missing selected family classifier"
-    "family" selected
-    { facts with selected_family_candidates = [] };
-  (match
-     Launch_contract_generator.validate_selected_manifest_facts selected
-       {
-         facts with
-         selected_family_candidates =
-           [
-             Launch_contract_generator.Solve_tri_fast;
-             Launch_contract_generator.Solve_tri_fast;
-           ];
-       }
-   with
-  | Error (Launch_contract_generator.Ambiguous_field { field; _ }) ->
-      Alcotest.(check string)
-        "ambiguous selected family classifier" "family" field
-  | Ok () ->
-      failf "ambiguous selected family classifier: expected validation failure"
-  | Error error ->
-      failf
-        "ambiguous selected family classifier: unexpected validation error: %s"
-        (Launch_contract_generator.validation_error_to_string error));
-  check_selected_missing_validation_field "missing selected parsed kernel"
-    "parsed_kernel" selected
-    { facts with selected_fact_parsed_kernel = None };
-  check_selected_missing_validation_field "missing selected source branch"
-    "source_branch" selected
-    { facts with selected_fact_source_branch_conditions = None };
-  check_selected_missing_validation_field "missing selected subgroup config"
-    "subgroup_size" selected
-    { facts with selected_fact_subgroup_size = None };
-  check_selected_missing_validation_field "missing selected block dim"
-    "concrete_block_dim" selected
-    { facts with selected_fact_concrete_block_dim = None };
-  check_selected_missing_validation_field "missing selected evidence key"
-    "evidence_artifact_key" selected
-    { facts with selected_fact_evidence_artifact_key = None };
-  check_selected_field_mismatch "selected facts cannot move to neighbor row"
-    "row_id" selected
-    { facts with selected_fact_row_id = "L118" };
-  check_selected_field_mismatch "mismatched selected manifest kernel"
-    "manifest_kernel" selected
-    {
-      facts with
-      selected_fact_manifest_kernel = Some "solve_tri_f32_fast<128, 32>";
-    };
-  check_selected_field_mismatch "mismatched selected parsed kernel"
-    "parsed_kernel" selected
-    { facts with selected_fact_parsed_kernel = Some "solve_tri_f32_fast" };
-  check_selected_field_mismatch "mismatched selected template arg"
-    "template_arg" selected
-    { facts with selected_fact_template_arg = Some "64" };
-  check_selected_field_mismatch "mismatched selected subgroup size"
-    "subgroup_size" selected
-    { facts with selected_fact_subgroup_size = Some 16 };
-  check_selected_field_mismatch "mismatched selected block dim"
-    "concrete_block_dim" selected
-    { facts with selected_fact_concrete_block_dim = Some [ 64; 1; 1 ] };
-  check_selected_field_mismatch "mismatched selected evidence key"
-    "evidence_artifact_key" selected
-    {
-      facts with
-      selected_fact_evidence_artifact_key = Some "h518_source_slice";
-    };
-  check_selected_field_mismatch "mismatched selected DRF status" "drf_status"
-    selected
-    { facts with selected_fact_drf_status = Some "verified" };
-  check_selected_field_mismatch "mismatched selected artifact status"
-    "artifact_status" selected
-    { facts with selected_fact_artifact_status = Some "source_intake" };
-  check_selected_field_mismatch "mismatched selected subgroup helper"
-    "subgroup_helper" selected
-    { facts with selected_fact_subgroup_helper = Some "__syncthreads" }
-
-let test_selected_l118_validation_rejects_l117_facts () =
-  let root = repo_root () in
-  let rows = load_manifest root |> manifest_rows in
-  let row = find_row rows "L118" in
-  let selected = selected_generated_row "L118" in
-  let facts = selected_pre_promotion_manifest_facts row selected in
-  check_selected_field_mismatch "L118 rejects L117 manifest kernel"
-    "manifest_kernel" selected
-    {
-      facts with
-      selected_fact_manifest_kernel = Some "solve_tri_f32_fast<64, 32>";
-    };
-  check_selected_field_mismatch "L118 rejects L117 parsed kernel"
-    "parsed_kernel" selected
-    { facts with selected_fact_parsed_kernel = Some "solve_tri_f32_fast_l117" };
-  check_selected_field_mismatch "L118 rejects L117 template arg" "template_arg"
-    selected
-    { facts with selected_fact_template_arg = Some "64, 32" };
-  check_selected_field_mismatch "L118 rejects L117 block dim"
-    "concrete_block_dim" selected
-    { facts with selected_fact_concrete_block_dim = Some [ 32; 32; 1 ] };
-  check_selected_field_mismatch "L118 rejects L117 evidence key"
-    "evidence_artifact_key" selected
-    {
-      facts with
-      selected_fact_evidence_artifact_key = Some "h516_source_intake";
-    };
-  check_selected_field_mismatch "L118 rejects premature verified status"
-    "drf_status" selected
-    { facts with selected_fact_drf_status = Some "verified" };
-  check_selected_field_mismatch "L118 rejects subgroup verdict artifact status"
-    "artifact_status" selected
-    {
-      facts with
-      selected_fact_artifact_status = Some "subgroup_drf_json_verdict";
-    }
-
-let check_missing_validation_field label field generated facts =
-  match Launch_contract_generator.validate_manifest_facts generated facts with
-  | Ok () -> failf "%s: expected validation failure" label
-  | Error (Launch_contract_generator.Missing_field { field = actual; _ }) ->
-      Alcotest.(check string) label field actual
-  | Error error ->
-      failf "%s: unexpected validation error: %s" label
-        (Launch_contract_generator.validation_error_to_string error)
-
-let check_field_mismatch label field generated facts =
-  match Launch_contract_generator.validate_manifest_facts generated facts with
-  | Ok () -> failf "%s: expected validation failure" label
-  | Error (Launch_contract_generator.Field_mismatch { field = actual; _ }) ->
-      Alcotest.(check string) label field actual
-  | Error error ->
-      failf "%s: unexpected validation error: %s" label
-        (Launch_contract_generator.validation_error_to_string error)
-
-let test_generated_validation_fails_closed_on_missing_facts () =
-  let root = repo_root () in
-  let rows = load_manifest root |> manifest_rows in
-  let generated = generated_row "L072" in
-  let facts = valid_manifest_facts_for_generated root rows generated in
-  check_missing_validation_field "missing family classifier" "family" generated
-    { facts with family_candidates = [] };
-  (match
-     Launch_contract_generator.validate_manifest_facts generated
-       { facts with family_candidates = [ Launch_contract_rows.Gla; Wkv ] }
-   with
-  | Error (Launch_contract_generator.Ambiguous_field { field; _ }) ->
-      Alcotest.(check string) "ambiguous family classifier" "family" field
-  | Ok () -> failf "ambiguous family classifier: expected validation failure"
-  | Error error ->
-      failf "ambiguous family classifier: unexpected validation error: %s"
-        (Launch_contract_generator.validation_error_to_string error));
-  check_missing_validation_field "missing template value" "template_value"
-    generated
-    { facts with template_value = None };
-  check_missing_validation_field "missing parsed kernel" "parsed_kernel"
-    generated
-    { facts with parsed_kernel = None };
-  check_missing_validation_field "missing block-dim fact" "block_dim_source"
-    generated
-    { facts with block_dim_source = None };
-  check_missing_validation_field "missing grid-dim fact" "grid_dim_source"
-    generated
-    { facts with grid_dim_source = None };
-  check_missing_validation_field "missing source branch" "source_branch"
-    generated
-    { facts with source_branch = None };
-  check_missing_validation_field "missing dynamic shared memory"
-    "dynamic_shared_memory" generated
-    { facts with dynamic_shared_memory = None };
-  check_missing_validation_field "missing evidence artifact expectation"
-    "evidence_artifact_key" generated
-    { facts with evidence_artifact_key = None };
-  check_field_mismatch "mismatched parsed kernel" "parsed_kernel" generated
-    { facts with parsed_kernel = Some "other_kernel" }
 
 let test_wkv_campaign_handoff_state () =
   let root = repo_root () in
@@ -2135,13 +1666,6 @@ let test_s483_profile_exact_launch_contract_ledger () =
         (string_field "artifact_status" row))
     expected_rows
 
-let guard_tests =
-  [
-    ( "solve-tri symbolic K guard fails closed on missing facts",
-      `Quick,
-      test_solve_tri_symbolic_k_guard_fails_closed_on_missing_facts );
-  ]
-
 let tests =
   [
     ( "manifest counts are row-derived",
@@ -2153,9 +1677,6 @@ let tests =
     ( "generated rows match manual catalog and manifest",
       `Quick,
       test_generated_rows_match_manual_catalog_and_manifest );
-    ( "generated validation fails closed on missing facts",
-      `Quick,
-      test_generated_validation_fails_closed_on_missing_facts );
     ( "L117 exact production promotion",
       `Quick,
       test_l117_exact_production_promotion );
@@ -2171,15 +1692,6 @@ let tests =
     ( "solve-tri family contract manifest boundaries",
       `Quick,
       test_solve_tri_family_contract_manifest_boundaries );
-    ( "solve-tri symbolic K guard consumption and blocker",
-      `Quick,
-      test_solve_tri_symbolic_k_guard_consumption_and_blocker );
-    ( "selected L117 validation fails closed on missing facts",
-      `Quick,
-      test_selected_l117_validation_fails_closed_on_missing_facts );
-    ( "selected L118 validation rejects L117 facts",
-      `Quick,
-      test_selected_l118_validation_rejects_l117_facts );
     ("WKV campaign handoff state", `Quick, test_wkv_campaign_handoff_state);
     ( "launch-contract artifact keys are row-local",
       `Quick,
@@ -2199,8 +1711,4 @@ let tests =
   ]
 
 let () =
-  Alcotest.run "Launch_contract_manifest"
-    [
-      ("launch_contract_guards", guard_tests);
-      ("launch_contract_manifest", tests);
-    ]
+  Alcotest.run "Launch_contract_manifest" [ ("launch_contract_manifest", tests) ]
