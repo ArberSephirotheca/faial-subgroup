@@ -354,9 +354,8 @@ kernel-specific relations such as `C / H = HEAD_SIZE`.
 
 `drf/lib/launch_contract.ml` and
 `drf/lib/launch_contract_generator.ml` hold these contracts and candidate
-carriers. The S447 host-template carrier is intentionally not a proof. The
-carrier records that 54 families are blocked at source/header/template intake
-and names the exact facts needed before obligations can be generated.
+carriers. A candidate carrier is intentionally not a proof: it names the
+exact facts needed before obligations can be generated.
 
 ## Comparison With The Paper Formalization
 

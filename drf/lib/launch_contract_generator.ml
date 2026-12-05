@@ -247,44 +247,6 @@ type solve_tri_symbolic_k_guard = {
   symbolic_guard_excluded_row_ids : string list;
 }
 
-type symbolic_dimension =
-  | Concrete_dimension of {
-      concrete_dimension_value : int;
-      concrete_dimension_source : string;
-    }
-  | Symbolic_dimension of {
-      symbolic_dimension_parameter : string;
-      symbolic_dimension_source : string;
-      symbolic_dimension_candidate_values : int list;
-      symbolic_dimension_positive_guard : string;
-    }
-
-type symbolic_dim3 = {
-  symbolic_dim_x : symbolic_dimension;
-  symbolic_dim_y : symbolic_dimension;
-  symbolic_dim_z : symbolic_dimension;
-}
-
-type solve_tri_symbolic_dimension_carrier = {
-  carrier_family : selected_family;
-  carrier_source_file : string;
-  carrier_source_kernel_family : string;
-  carrier_source_width_variable : string;
-  carrier_source_width_relation : string;
-  carrier_template_dimensions : (string * symbolic_dimension) list;
-  carrier_block_dim : symbolic_dim3;
-  carrier_grid_dim_source : string;
-  carrier_dynamic_shared_memory : string;
-  carrier_launch_branch_conditions : string list;
-  carrier_positive_shape_guards : string list;
-  carrier_subgroup_size : int;
-  carrier_route_owner : string;
-  carrier_candidate_rows : solve_tri_fast_symbolic_row list;
-  carrier_lookup_anchor_row_ids : string list;
-  carrier_unpromoted_row_ids : string list;
-  carrier_excluded_row_ids : string list;
-}
-
 type launch_contract_row = {
   launch_row_id : string;
   launch_family : contract_family;
@@ -297,22 +259,6 @@ type launch_contract_row = {
   launch_template_domains : template_domain list;
   launch_shape_contract : shape_contract;
   launch_block_dim : int list option;
-  launch_symbolic_dimension_carrier :
-    solve_tri_symbolic_dimension_carrier option;
-}
-
-type guarded_candidate_carrier = {
-  candidate_carrier_id : string;
-  candidate_priority_bucket : string;
-  candidate_first_blocker : string;
-  candidate_proof_ladder_stage : string;
-  candidate_source_ledger : string;
-  candidate_affected_family_count : int;
-  candidate_required_fact_keys : string list;
-  candidate_route_owner : string;
-  candidate_solver_policy : string;
-  candidate_admission_status : string;
-  candidate_next_support_step : string;
 }
 
 type template_argument_resolution_carrier = {
@@ -498,42 +444,6 @@ type solve_tri_symbolic_k_guard_facts = {
   symbolic_fact_route_owner : string option;
 }
 
-type solve_tri_symbolic_dimension_carrier_facts = {
-  carrier_fact_family_candidates : selected_family list;
-  carrier_fact_source_file : string option;
-  carrier_fact_source_kernel_family : string option;
-  carrier_fact_source_width_variable : string option;
-  carrier_fact_source_width_relation : string option;
-  carrier_fact_template_dimensions : string list option;
-  carrier_fact_symbolic_parameter : string option;
-  carrier_fact_symbolic_candidate_values : int list option;
-  carrier_fact_block_dim : string option;
-  carrier_fact_grid_dim_source : string option;
-  carrier_fact_dynamic_shared_memory : string option;
-  carrier_fact_launch_branch_conditions : string list option;
-  carrier_fact_positive_shape_guards : string list option;
-  carrier_fact_subgroup_size : int option;
-  carrier_fact_route_owner : string option;
-  carrier_fact_candidate_rows : string list option;
-  carrier_fact_lookup_anchor_row_ids : string list option;
-  carrier_fact_unpromoted_row_ids : string list option;
-  carrier_fact_excluded_row_ids : string list option;
-}
-
-type guarded_candidate_carrier_facts = {
-  candidate_fact_carrier_id : string;
-  candidate_fact_priority_bucket : string option;
-  candidate_fact_first_blocker : string option;
-  candidate_fact_proof_ladder_stage : string option;
-  candidate_fact_source_ledger : string option;
-  candidate_fact_affected_family_count : int option;
-  candidate_fact_required_fact_keys : string list option;
-  candidate_fact_route_owner : string option;
-  candidate_fact_solver_policy : string option;
-  candidate_fact_admission_status : string option;
-  candidate_fact_next_support_step : string option;
-}
-
 type template_argument_resolution_facts = {
   template_resolution_fact_carrier_id : string;
   template_resolution_fact_source_ledger : string option;
@@ -660,27 +570,6 @@ type exact_evidence_manifest_promotion_policy_facts = {
   exact_policy_fact_soundness_boundary : string option;
   exact_policy_fact_admission_status : string option;
   exact_policy_fact_next_support_step : string option;
-}
-
-type guarded_candidate_row_facts = {
-  candidate_row_fact_carrier_id : string;
-  candidate_row_fact_row_id : string;
-  candidate_row_fact_family_key : string option;
-  candidate_row_fact_source_file : string option;
-  candidate_row_fact_kernel_or_template : string option;
-  candidate_row_fact_first_blocker : string option;
-  candidate_row_fact_required_fact_statuses : (string * string) list option;
-  candidate_row_fact_carrier_readiness_status : string option;
-  candidate_row_fact_missing_fact_if_any : string list option;
-  candidate_row_fact_solver_policy : string option;
-  candidate_row_fact_admission_status : string option;
-  candidate_row_fact_fresh_obligation_artifacts : int option;
-  candidate_row_fact_solver_runs : int option;
-  candidate_row_fact_pre_solver_runs : int option;
-  candidate_row_fact_new_guarded_family_admissions : int option;
-  candidate_row_fact_manifest_verdict_fields_changed : bool option;
-  candidate_row_fact_lookup_rows_added : bool option;
-  candidate_row_fact_shortcut_keying_used : bool option;
 }
 
 type error =
@@ -1577,7 +1466,6 @@ let im2col_symbolic_block_launch_contract_row ~row_id ~manifest_kernel
     launch_template_domains = [ im2col_type_domain ];
     launch_shape_contract = im2col_bounded_block_shape_contract;
     launch_block_dim = None;
-    launch_symbolic_dimension_carrier = None;
   }
 
 let im2col_symbolic_block_launch_contract_rows =
@@ -2149,31 +2037,6 @@ let solve_tri_symbolic_row_spec row =
   ^ ":"
   ^ solve_tri_symbolic_row_kind_to_string row.solve_tri_symbolic_row_kind
 
-let symbolic_dimension_to_string = function
-  | Concrete_dimension { concrete_dimension_value; _ } ->
-      string_of_int concrete_dimension_value
-  | Symbolic_dimension { symbolic_dimension_parameter; _ } ->
-      symbolic_dimension_parameter
-
-let symbolic_dimension_candidate_values = function
-  | Concrete_dimension { concrete_dimension_value; _ } ->
-      [ concrete_dimension_value ]
-  | Symbolic_dimension { symbolic_dimension_candidate_values; _ } ->
-      symbolic_dimension_candidate_values
-
-let symbolic_dim3_to_string dim =
-  "["
-  ^ String.concat ", "
-      [
-        symbolic_dimension_to_string dim.symbolic_dim_x;
-        symbolic_dimension_to_string dim.symbolic_dim_y;
-        symbolic_dimension_to_string dim.symbolic_dim_z;
-      ]
-  ^ "]"
-
-let symbolic_template_dimension_to_string (name, dimension) =
-  name ^ "=" ^ symbolic_dimension_to_string dimension
-
 let solve_tri_symbolic_k_guard =
   {
     symbolic_guard_family = solve_tri_fast_family.solve_tri_family;
@@ -2203,90 +2066,6 @@ let solve_tri_symbolic_k_guard =
       solve_tri_fast_family.solve_tri_excluded_row_ids;
   }
 
-let solve_tri_symbolic_k_candidate_values =
-  List.map
-    (fun row -> row.solve_tri_symbolic_k_template)
-    solve_tri_fast_family.solve_tri_symbolic_k_rows
-
-let solve_tri_symbolic_dimension_carrier =
-  let k_dimension =
-    Symbolic_dimension
-      {
-        symbolic_dimension_parameter =
-          solve_tri_symbolic_k_guard.symbolic_guard_k_parameter;
-        symbolic_dimension_source =
-          solve_tri_symbolic_k_guard.symbolic_guard_k_source;
-        symbolic_dimension_candidate_values =
-          solve_tri_symbolic_k_candidate_values;
-        symbolic_dimension_positive_guard = "K > 0";
-      }
-  in
-  {
-    carrier_family = solve_tri_fast_family.solve_tri_family;
-    carrier_source_file = solve_tri_fast_family.solve_tri_source_file;
-    carrier_source_kernel_family =
-      solve_tri_fast_family.solve_tri_source_kernel_family;
-    carrier_source_width_variable = "k";
-    carrier_source_width_relation = "k == K";
-    carrier_template_dimensions =
-      [
-        ( "n_template",
-          Concrete_dimension
-            {
-              concrete_dimension_value =
-                solve_tri_fast_family.solve_tri_n_template;
-              concrete_dimension_source = "manifest/source launch n == 64";
-            } );
-        ("k_template", k_dimension);
-      ];
-    carrier_block_dim =
-      {
-        symbolic_dim_x =
-          Concrete_dimension
-            {
-              concrete_dimension_value =
-                solve_tri_fast_family.solve_tri_block_dim_x;
-              concrete_dimension_source =
-                solve_tri_fast_family.solve_tri_block_dim_source;
-            };
-        symbolic_dim_y = k_dimension;
-        symbolic_dim_z =
-          Concrete_dimension
-            { concrete_dimension_value = 1; concrete_dimension_source = "z" };
-      };
-    carrier_grid_dim_source = solve_tri_fast_family.solve_tri_grid_dim_source;
-    carrier_dynamic_shared_memory =
-      solve_tri_fast_family.solve_tri_dynamic_shared_memory;
-    carrier_launch_branch_conditions =
-      [
-        "n == " ^ string_of_int solve_tri_fast_family.solve_tri_n_template;
-        "case K in {"
-        ^ String.concat ", "
-            (List.map string_of_int solve_tri_symbolic_k_candidate_values)
-        ^ "}";
-      ];
-    carrier_positive_shape_guards =
-      [
-        "n_template > 0";
-        "K > 0";
-        "blockDim.x == "
-        ^ string_of_int solve_tri_fast_family.solve_tri_block_dim_x;
-        "blockDim.y == K";
-        "blockDim.z == 1";
-        "gridDim.x > 0";
-        "gridDim.y == 1";
-        "gridDim.z == 1";
-      ];
-    carrier_subgroup_size = solve_tri_fast_family.solve_tri_subgroup_size;
-    carrier_route_owner = solve_tri_symbolic_k_guard.symbolic_guard_route_owner;
-    carrier_candidate_rows = solve_tri_fast_family.solve_tri_symbolic_k_rows;
-    carrier_lookup_anchor_row_ids =
-      solve_tri_symbolic_k_guard.symbolic_guard_lookup_anchor_row_ids;
-    carrier_unpromoted_row_ids =
-      solve_tri_fast_family.solve_tri_unpromoted_row_ids;
-    carrier_excluded_row_ids = solve_tri_fast_family.solve_tri_excluded_row_ids;
-  }
-
 let launch_family_of_catalog_family = function
   | Launch_contract_rows.Gla -> Gla
   | Launch_contract_rows.Wkv -> Wkv
@@ -2308,7 +2087,6 @@ let launch_contract_row_of_generated (row : t) =
       [ int_template_domain contract.template_param contract.template_value ];
     launch_shape_contract = row.shape_contract;
     launch_block_dim = Some [ contract.template_value; 1; 1 ];
-    launch_symbolic_dimension_carrier = None;
   }
 
 let launch_contract_row_of_selected (selected : selected_row) =
@@ -2335,8 +2113,6 @@ let launch_contract_row_of_selected (selected : selected_row) =
         selected.selected_template_bindings;
     launch_shape_contract = selected_row_shape_contract selected;
     launch_block_dim = Some selected.selected_concrete_block_dim;
-    launch_symbolic_dimension_carrier =
-      Some solve_tri_symbolic_dimension_carrier;
   }
 
 let launch_contract_row_of_finite_type (row : finite_type_row) =
@@ -2353,7 +2129,6 @@ let launch_contract_row_of_finite_type (row : finite_type_row) =
       List.map finite_type_template_domain row.finite_type_domains;
     launch_shape_contract = finite_type_shape_contract row;
     launch_block_dim = Some row.finite_type_block_dim;
-    launch_symbolic_dimension_carrier = None;
   }
 
 let solve_tri_symbolic_k_obligation_blocker =
@@ -2373,38 +2148,6 @@ let solve_tri_symbolic_k_obligation_blocker =
     blocker_next_step =
       "read back fresh S437 symbolic checked-domain obligations before running \
        any solver or pre-solver proof over K";
-  }
-
-let host_template_specialization_candidate_carrier =
-  {
-    candidate_carrier_id = "s447_host_template_specialization";
-    candidate_priority_bucket = "host_or_template_resolution_schema_candidate";
-    candidate_first_blocker = "template_args_unresolved_or_conflicting";
-    candidate_proof_ladder_stage = "blocked_at_host_or_template_specialization";
-    candidate_source_ledger =
-      "agent_results/rewrite/component_summaries/S445/guarded_expansion_sweep.json";
-    candidate_affected_family_count = 54;
-    candidate_required_fact_keys =
-      [
-        "source_file";
-        "kernel_or_template";
-        "concrete_template_args";
-        "launch_site";
-        "preprocessing_profile";
-        "extraction_fixture";
-        "selected_include_order";
-        "macro_profile";
-        "block_dim_source";
-        "grid_dim_source";
-        "dynamic_shared_memory";
-      ];
-    candidate_route_owner =
-      "Launch_contract_generator.guarded_candidate_carrier";
-    candidate_solver_policy = "not_solver_input";
-    candidate_admission_status = "blocked_no_fresh_obligation";
-    candidate_next_support_step =
-      "derive row-owned host/template specialization facts before source or \
-       proof work";
   }
 
 let template_argument_resolution_carrier =
@@ -2644,566 +2387,6 @@ let positive_shape_candidate_families =
       ~rows:[ "L138" ] ~origin:s477_positive_shape_origin;
   ]
 
-type all_family_frontier_status = All_family_blocked | All_family_unsupported
-
-type all_family_frontier_family = {
-  all_family_id : string;
-  all_family_key : string;
-  all_family_rows : string list;
-  all_family_baseline_status : all_family_frontier_status;
-  all_family_attempted_stage : string;
-  all_family_first_blocker : string;
-  all_family_unsupported_category : string option;
-}
-
-let all_family_frontier_status_to_string = function
-  | All_family_blocked -> "blocked"
-  | All_family_unsupported -> "unsupported"
-
-let all_family_frontier_family ?unsupported_category ~family_id ~family_key
-    ~rows ~baseline_status ~attempted_stage ~first_blocker () =
-  {
-    all_family_id = family_id;
-    all_family_key = family_key;
-    all_family_rows = rows;
-    all_family_baseline_status = baseline_status;
-    all_family_attempted_stage = attempted_stage;
-    all_family_first_blocker = first_blocker;
-    all_family_unsupported_category = unsupported_category;
-  }
-
-let all_family_frontier_families =
-  [
-    all_family_frontier_family ~family_id:"F001"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/acc.cu :: acc_f32"
-      ~rows:[ "L001" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F002"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/add-id.cu :: add_id_kernel"
-      ~rows:[ "L002" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F003"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/allreduce.cu :: ggml_cuda_ar_add_kernel"
-      ~rows:[ "L003" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F004"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/allreduce.cu :: ggml_cuda_ar_kernel"
-      ~rows:[ "L004" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F005"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/arange.cu :: arange_f32"
-      ~rows:[ "L005" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F006"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/argmax.cu :: argmax_f32"
-      ~rows:[ "L006" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary"
-      ~first_blocker:"subgroup_shuffle_reduction"
-      ~unsupported_category:"subgroup_shuffle_reduction" ();
-    all_family_frontier_family ~family_id:"F007"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/argsort.cu :: init_indices"
-      ~rows:[ "L007" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary"
-      ~first_blocker:"cub_or_cooperative_helper"
-      ~unsupported_category:"cub_or_cooperative_helper" ();
-    all_family_frontier_family ~family_id:"F008"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/argsort.cu :: init_offsets"
-      ~rows:[ "L008" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary"
-      ~first_blocker:"cub_or_cooperative_helper"
-      ~unsupported_category:"cub_or_cooperative_helper" ();
-    all_family_frontier_family ~family_id:"F009"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/argsort.cu :: k_argsort_f32_i32"
-      ~rows:[ "L009"; "L010" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary"
-      ~first_blocker:"cub_or_cooperative_helper"
-      ~unsupported_category:"cub_or_cooperative_helper" ();
-    all_family_frontier_family ~family_id:"F010"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/binbcast.cu :: k_repeat_back"
-      ~rows:[ "L011" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F011"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/clamp.cu :: op_clamp_kernel"
-      ~rows:[ "L012" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F012"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/common.cuh :: kernel"
-      ~rows:[ "L013" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F013"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/concat.cu :: concat_f32_cont"
-      ~rows:[ "L014"; "L015" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F014"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/concat.cu :: concat_f32_non_cont"
-      ~rows:[ "L016" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F015"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/conv-transpose-1d.cu :: \
-         conv_transpose_1d_kernel"
-      ~rows:[ "L017" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F016"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/conv2d-dw.cu :: conv2d_dw_kernel"
-      ~rows:[ "L018"; "L019" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F017"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/conv2d-transpose.cu :: \
-         conv2d_transpose_kernel"
-      ~rows:[ "L020"; "L021" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F018"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/conv2d.cu :: conv2d_kernel"
-      ~rows:[ "L022" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F019"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block"
-      ~rows:[ "L023" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F020"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q8_0_f16"
-      ~rows:[ "L024"; "L025" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F021"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q2_K"
-      ~rows:[ "L026" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F022"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q3_K"
-      ~rows:[ "L027" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F023"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q4_0"
-      ~rows:[ "L028" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F024"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q4_1"
-      ~rows:[ "L029" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F025"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q4_K"
-      ~rows:[ "L030" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F026"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q5_K"
-      ~rows:[ "L031" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F027"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_q6_K"
-      ~rows:[ "L032" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F028"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq2_xxs"
-      ~rows:[ "L033" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F029"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq2_xs"
-      ~rows:[ "L034" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F030"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq2_s"
-      ~rows:[ "L035" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F031"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq3_xxs"
-      ~rows:[ "L036" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F032"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq3_s"
-      ~rows:[ "L037" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F033"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq1_s"
-      ~rows:[ "L038" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F034"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq4_nl"
-      ~rows:[ "L039" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F035"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq1_m"
-      ~rows:[ "L040" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F036"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_iq4_xs"
-      ~rows:[ "L041" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F037"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_mxfp4"
-      ~rows:[ "L042" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F038"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/convert.cu :: dequantize_block_nvfp4"
-      ~rows:[ "L043" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F039"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/convert.cu :: convert_unary"
-      ~rows:[ "L044" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F040"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/count-equal.cu :: count_equal"
-      ~rows:[ "L045" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary" ~first_blocker:"atomic"
-      ~unsupported_category:"atomic" ();
-    all_family_frontier_family ~family_id:"F041"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/cpy.cu :: cpy_f32_q"
-      ~rows:[ "L046"; "L048"; "L050"; "L052"; "L054"; "L056" ]
-      ~baseline_status:All_family_blocked ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F042"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/cpy.cu :: cpy_q_f32"
-      ~rows:[ "L047"; "L049"; "L051"; "L053"; "L055" ]
-      ~baseline_status:All_family_blocked ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F043"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/cross-entropy-loss.cu :: \
-         cross_entropy_loss_f32"
-      ~rows:[ "L057"; "L058" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"subgroup_config" ~first_blocker:"subgroup_target_config"
-      ();
-    all_family_frontier_family ~family_id:"F044"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/cross-entropy-loss.cu :: \
-         cross_entropy_loss_back_f32"
-      ~rows:[ "L059"; "L060" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F045"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/cumsum.cu :: cumsum_cub_kernel"
-      ~rows:[ "L061" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F046"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/cumsum.cu :: cumsum_kernel"
-      ~rows:[ "L062" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary"
-      ~first_blocker:"cub_or_cooperative_helper"
-      ~unsupported_category:"cub_or_cooperative_helper" ();
-    all_family_frontier_family ~family_id:"F047"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/diag.cu :: diag_kernel"
-      ~rows:[ "L063"; "L064" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F048"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/diagmask.cu :: diag_mask_inf_f32"
-      ~rows:[ "L065" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F049"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/fattn-common.cuh :: \
-         flash_attn_mask_to_KV_max"
-      ~rows:[ "L066" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F050"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/fill.cu :: fill_kernel"
-      ~rows:[ "L067"; "L068" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F051"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/getrows.cu :: k_get_rows"
-      ~rows:[ "L069" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F052"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/getrows.cu :: k_get_rows_back_float"
-      ~rows:[ "L070" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F053"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/ggml-cuda.cu :: k_compute_batched_ptrs"
-      ~rows:[ "L071" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F054"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/gla.cu :: gated_linear_attn_f32"
-      ~rows:[ "L072"; "L073" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"row_derived_symbolic_family_guard"
-      ~first_blocker:"missing_executable_symbolic_family_guard" ();
-    all_family_frontier_family ~family_id:"F055"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/im2col.cu :: im2col_kernel"
-      ~rows:[ "L074" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F056"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/im2col.cu :: im2col_3d_kernel"
-      ~rows:[ "L075" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F057"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/mean.cu :: divide_by_count"
-      ~rows:[ "L076" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F058"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/mmf.cuh :: mul_mat_f_ids"
-      ~rows:[ "L077" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F059"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/mmf.cuh :: mul_mat_f"
-      ~rows:[ "L078"; "L079" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F060"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/mmid.cu :: mm_ids_helper"
-      ~rows:[ "L080" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F061"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/mmq.cuh :: mul_mat_q"
-      ~rows:[ "L081"; "L082"; "L083"; "L085" ]
-      ~baseline_status:All_family_blocked ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F062"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/mmq.cuh :: mul_mat_q_stream_k_fixup"
-      ~rows:[ "L084"; "L086" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F063"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/norm.cu :: norm_f32"
-      ~rows:[ "L087"; "L088" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F064"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/norm.cu :: group_norm_f32"
-      ~rows:[ "L089"; "L090" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F065"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/norm.cu :: rms_norm_back_f32"
-      ~rows:[ "L091"; "L092" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F066"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/opt-step-adamw.cu :: opt_step_adamw_f32"
-      ~rows:[ "L093" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F067"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/opt-step-sgd.cu :: opt_step_sgd_f32"
-      ~rows:[ "L094" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F068"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/pad.cu :: pad_f32"
-      ~rows:[ "L095" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F069"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/pad_reflect_1d.cu :: \
-         pad_reflect_1d_kernel_f32"
-      ~rows:[ "L096" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F070"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/pool2d.cu :: pool2d_nchw_kernel"
-      ~rows:[ "L097" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F071"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/quantize.cu :: quantize_mmq_q8_1"
-      ~rows:[ "L098"; "L099"; "L100" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary"
-      ~first_blocker:"subgroup_shuffle_reduction"
-      ~unsupported_category:"subgroup_shuffle_reduction" ();
-    all_family_frontier_family ~family_id:"F072"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/quantize.cu :: quantize_mmq_nvfp4"
-      ~rows:[ "L101" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F073"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/quantize.cu :: quantize_mmq_mxfp4"
-      ~rows:[ "L102" ] ~baseline_status:All_family_unsupported
-      ~attempted_stage:"unsupported_operation_boundary"
-      ~first_blocker:"subgroup_shuffle_reduction"
-      ~unsupported_category:"subgroup_shuffle_reduction" ();
-    all_family_frontier_family ~family_id:"F074"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/roll.cu :: roll_f32_cuda"
-      ~rows:[ "L103" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F075"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/rope.cu :: rope_norm"
-      ~rows:[ "L104"; "L105" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F076"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/rope.cu :: rope_vision"
-      ~rows:[ "L106"; "L107" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F077"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/set-rows.cu :: k_set_rows_quant"
-      ~rows:[ "L108" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F078"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/snake.cu :: snake_kernel"
-      ~rows:[ "L109"; "L110"; "L111" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F079"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/softmax.cu :: soft_max_f32"
-      ~rows:[ "L112"; "L113"; "L114" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F080"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/softmax.cu :: soft_max_back_f32"
-      ~rows:[ "L115" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F081"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/solve_tri.cu :: get_batch_pointers"
-      ~rows:[ "L116" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F082"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/solve_tri.cu :: solve_tri_f32_fast"
-      ~rows:
-        [
-          "L117";
-          "L118";
-          "L119";
-          "L120";
-          "L121";
-          "L122";
-          "L123";
-          "L124";
-          "L125";
-          "L126";
-          "L127";
-          "L128";
-        ]
-      ~baseline_status:All_family_blocked ~attempted_stage:"block_grid_shape"
-      ~first_blocker:"positive_shape_guard_status" ();
-    all_family_frontier_family ~family_id:"F083"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/ssm-conv.cu :: ssm_conv_long_token_f32"
-      ~rows:[ "L129" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F084"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/tri.cu :: tri_kernel"
-      ~rows:[ "L130"; "L131"; "L132"; "L133" ]
-      ~baseline_status:All_family_blocked ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F085"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/tsembd.cu :: timestep_embedding_f32"
-      ~rows:[ "L134" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F086"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/unary.cu :: swiglu_oai_kernel"
-      ~rows:[ "L135" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F087"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/unary.cu :: xielu_kernel"
-      ~rows:[ "L136" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F088"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/unary.cu :: silu_back_kernel"
-      ~rows:[ "L137" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F089"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/unary.cu :: leaky_relu_kernel"
-      ~rows:[ "L138" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"launch_template"
-      ~first_blocker:"template_argument_status" ();
-    all_family_frontier_family ~family_id:"F090"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/upscale.cu :: upscale_f32"
-      ~rows:[ "L139" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F091"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/upscale.cu :: \
-         upscale_f32_bilinear_antialias"
-      ~rows:[ "L140" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F092"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/upscale.cu :: upscale_f32_bilinear"
-      ~rows:[ "L141" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F093"
-      ~family_key:
-        "llama.cpp/ggml/src/ggml-cuda/upscale.cu :: upscale_f32_bicubic"
-      ~rows:[ "L142" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"preprocessing" ~first_blocker:"preprocessing_profile" ();
-    all_family_frontier_family ~family_id:"F094"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/wkv.cu :: rwkv_wkv_f32"
-      ~rows:[ "L143"; "L144" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"row_derived_symbolic_family_guard"
-      ~first_blocker:"missing_executable_symbolic_family_guard" ();
-    all_family_frontier_family ~family_id:"F095"
-      ~family_key:"llama.cpp/ggml/src/ggml-cuda/wkv.cu :: rwkv_wkv7_f32"
-      ~rows:[ "L145"; "L146" ] ~baseline_status:All_family_blocked
-      ~attempted_stage:"row_derived_symbolic_family_guard"
-      ~first_blocker:"missing_executable_symbolic_family_guard" ();
-  ]
-
-let all_family_frontier_family_count = List.length all_family_frontier_families
-
-let all_family_frontier_row_count =
-  all_family_frontier_families
-  |> List.fold_left
-       (fun total family -> total + List.length family.all_family_rows)
-       0
-
 let positive_shape_family_row_count family =
   List.length family.positive_shape_rows
 
@@ -3397,23 +2580,6 @@ let symbolic_obligation_blocker_lines (blocker : symbolic_obligation_blocker) =
     "reason: " ^ blocker.blocker_reason;
     "zero_obligation_cause: " ^ blocker.blocker_zero_obligation_cause;
     "next_step: " ^ blocker.blocker_next_step;
-  ]
-
-let guarded_candidate_carrier_lines (carrier : guarded_candidate_carrier) =
-  [
-    "carrier_id: " ^ carrier.candidate_carrier_id;
-    "priority_bucket: " ^ carrier.candidate_priority_bucket;
-    "first_blocker: " ^ carrier.candidate_first_blocker;
-    "proof_ladder_stage: " ^ carrier.candidate_proof_ladder_stage;
-    "source_ledger: " ^ carrier.candidate_source_ledger;
-    "affected_family_count: "
-    ^ string_of_int carrier.candidate_affected_family_count;
-    "required_fact_keys: "
-    ^ String.concat ", " carrier.candidate_required_fact_keys;
-    "route_owner: " ^ carrier.candidate_route_owner;
-    "solver_policy: " ^ carrier.candidate_solver_policy;
-    "admission_status: " ^ carrier.candidate_admission_status;
-    "next_support_step: " ^ carrier.candidate_next_support_step;
   ]
 
 let string_int_pairs_to_string pairs =
@@ -3629,12 +2795,6 @@ let check_string row_id field actual expected =
   | Some actual when String.equal actual expected -> Ok ()
   | Some actual -> Error (Field_mismatch { row_id; field; expected; actual })
 
-let check_present_string row_id field actual =
-  match actual with
-  | None -> Error (Missing_field { row_id; field })
-  | Some "" -> Error (Missing_field { row_id; field })
-  | Some _ -> Ok ()
-
 let check_int row_id field actual expected =
   match actual with
   | None -> Error (Missing_field { row_id; field })
@@ -3701,12 +2861,6 @@ let check_string_int_pairs row_id field actual expected =
              expected = string_of_string_int_pairs expected;
              actual = string_of_string_int_pairs actual;
            })
-
-let check_nonempty_string_list row_id field actual =
-  match actual with
-  | None -> Error (Missing_field { row_id; field })
-  | Some [] -> Error (Missing_field { row_id; field })
-  | Some _ -> Ok ()
 
 let check_int_list row_id field actual expected =
   match actual with
@@ -3779,66 +2933,6 @@ let check_selected_family row_id actual expected =
              field = "family";
              values = List.map selected_family_to_string values;
            })
-
-let fact_status_is_complete status = starts_with ~prefix:"populated" status
-
-let check_required_fact_statuses row_id required_keys actual =
-  match actual with
-  | None -> Error (Missing_field { row_id; field = "required_fact_statuses" })
-  | Some statuses ->
-      let actual_keys = List.map fst statuses in
-      let missing =
-        List.filter
-          (fun required -> not (List.mem required actual_keys))
-          required_keys
-      in
-      let extras =
-        List.filter
-          (fun actual -> not (List.mem actual required_keys))
-          actual_keys
-      in
-      if missing <> [] then
-        Error (Missing_field { row_id; field = List.hd missing })
-      else if extras <> [] then
-        Error
-          (Field_mismatch
-             {
-               row_id;
-               field = "required_fact_keys";
-               expected = string_of_string_list required_keys;
-               actual = string_of_string_list actual_keys;
-             })
-      else Ok ()
-
-let required_fact_statuses_complete = function
-  | None -> false
-  | Some statuses ->
-      List.for_all (fun (_, status) -> fact_status_is_complete status) statuses
-
-let check_candidate_readiness row_id facts =
-  let ready_status = "ready_for_obligation_construction" in
-  if
-    required_fact_statuses_complete
-      facts.candidate_row_fact_required_fact_statuses
-  then
-    check_string row_id "carrier_readiness_status"
-      facts.candidate_row_fact_carrier_readiness_status ready_status
-  else
-    match facts.candidate_row_fact_carrier_readiness_status with
-    | None ->
-        Error (Missing_field { row_id; field = "carrier_readiness_status" })
-    | Some status when starts_with ~prefix:"not_ready_" status ->
-        check_nonempty_string_list row_id "missing_fact_if_any"
-          facts.candidate_row_fact_missing_fact_if_any
-    | Some status ->
-        Error
-          (Field_mismatch
-             {
-               row_id;
-               field = "carrier_readiness_status";
-               expected = "not_ready_*";
-               actual = status;
-             })
 
 let validate_manifest_facts (generated : t) (facts : manifest_facts) =
   let contract = generated.contract in
@@ -4051,158 +3145,6 @@ let validate_solve_tri_symbolic_k_guard (guard : solve_tri_symbolic_k_guard)
       (fun () ->
         check_string row_id "route_owner" facts.symbolic_fact_route_owner
           guard.symbolic_guard_route_owner);
-    ]
-  in
-  let rec run = function
-    | [] -> Ok ()
-    | check :: rest -> (
-        match check () with Ok () -> run rest | Error _ as error -> error)
-  in
-  run checks
-
-let validate_solve_tri_symbolic_dimension_carrier
-    (carrier : solve_tri_symbolic_dimension_carrier)
-    (facts : solve_tri_symbolic_dimension_carrier_facts) =
-  let row_id = "solve_tri_f32_fast<N,K>" in
-  let candidate_row_specs =
-    List.map solve_tri_symbolic_row_spec carrier.carrier_candidate_rows
-  in
-  let template_dimensions =
-    List.map symbolic_template_dimension_to_string
-      carrier.carrier_template_dimensions
-  in
-  let k_candidate_values =
-    carrier.carrier_block_dim.symbolic_dim_y
-    |> symbolic_dimension_candidate_values
-  in
-  let checks =
-    [
-      (fun () ->
-        check_selected_family row_id facts.carrier_fact_family_candidates
-          carrier.carrier_family);
-      (fun () ->
-        check_string row_id "source_file" facts.carrier_fact_source_file
-          carrier.carrier_source_file);
-      (fun () ->
-        check_string row_id "source_kernel_family"
-          facts.carrier_fact_source_kernel_family
-          carrier.carrier_source_kernel_family);
-      (fun () ->
-        check_string row_id "source_width_variable"
-          facts.carrier_fact_source_width_variable
-          carrier.carrier_source_width_variable);
-      (fun () ->
-        check_string row_id "source_width_relation"
-          facts.carrier_fact_source_width_relation
-          carrier.carrier_source_width_relation);
-      (fun () ->
-        check_string_list row_id "template_dimensions"
-          facts.carrier_fact_template_dimensions template_dimensions);
-      (fun () ->
-        check_string row_id "symbolic_parameter"
-          facts.carrier_fact_symbolic_parameter
-          (symbolic_dimension_to_string carrier.carrier_block_dim.symbolic_dim_y));
-      (fun () ->
-        check_int_list row_id "symbolic_candidate_values"
-          facts.carrier_fact_symbolic_candidate_values k_candidate_values);
-      (fun () ->
-        check_string row_id "block_dim" facts.carrier_fact_block_dim
-          (symbolic_dim3_to_string carrier.carrier_block_dim));
-      (fun () ->
-        check_string row_id "grid_dim_source" facts.carrier_fact_grid_dim_source
-          carrier.carrier_grid_dim_source);
-      (fun () ->
-        check_string row_id "dynamic_shared_memory"
-          facts.carrier_fact_dynamic_shared_memory
-          carrier.carrier_dynamic_shared_memory);
-      (fun () ->
-        check_string_list row_id "launch_branch_conditions"
-          facts.carrier_fact_launch_branch_conditions
-          carrier.carrier_launch_branch_conditions);
-      (fun () ->
-        check_string_list row_id "positive_shape_guards"
-          facts.carrier_fact_positive_shape_guards
-          carrier.carrier_positive_shape_guards);
-      (fun () ->
-        check_int row_id "subgroup_size" facts.carrier_fact_subgroup_size
-          carrier.carrier_subgroup_size);
-      (fun () ->
-        check_string row_id "route_owner" facts.carrier_fact_route_owner
-          carrier.carrier_route_owner);
-      (fun () ->
-        check_string_list row_id "candidate_rows"
-          facts.carrier_fact_candidate_rows candidate_row_specs);
-      (fun () ->
-        check_string_list row_id "lookup_anchor_rows"
-          facts.carrier_fact_lookup_anchor_row_ids
-          carrier.carrier_lookup_anchor_row_ids);
-      (fun () ->
-        check_string_list row_id "unpromoted_rows"
-          facts.carrier_fact_unpromoted_row_ids
-          carrier.carrier_unpromoted_row_ids);
-      (fun () ->
-        check_string_list row_id "excluded_rows"
-          facts.carrier_fact_excluded_row_ids carrier.carrier_excluded_row_ids);
-    ]
-  in
-  let rec run = function
-    | [] -> Ok ()
-    | check :: rest -> (
-        match check () with Ok () -> run rest | Error _ as error -> error)
-  in
-  run checks
-
-let validate_guarded_candidate_carrier (carrier : guarded_candidate_carrier)
-    (facts : guarded_candidate_carrier_facts) =
-  let row_id = carrier.candidate_carrier_id in
-  let checks =
-    [
-      (fun () ->
-        if String.equal facts.candidate_fact_carrier_id row_id then Ok ()
-        else
-          Error
-            (Field_mismatch
-               {
-                 row_id;
-                 field = "carrier_id";
-                 expected = row_id;
-                 actual = facts.candidate_fact_carrier_id;
-               }));
-      (fun () ->
-        check_string row_id "priority_bucket"
-          facts.candidate_fact_priority_bucket carrier.candidate_priority_bucket);
-      (fun () ->
-        check_string row_id "first_blocker" facts.candidate_fact_first_blocker
-          carrier.candidate_first_blocker);
-      (fun () ->
-        check_string row_id "proof_ladder_stage"
-          facts.candidate_fact_proof_ladder_stage
-          carrier.candidate_proof_ladder_stage);
-      (fun () ->
-        check_string row_id "source_ledger" facts.candidate_fact_source_ledger
-          carrier.candidate_source_ledger);
-      (fun () ->
-        check_int row_id "affected_family_count"
-          facts.candidate_fact_affected_family_count
-          carrier.candidate_affected_family_count);
-      (fun () ->
-        check_string_list row_id "required_fact_keys"
-          facts.candidate_fact_required_fact_keys
-          carrier.candidate_required_fact_keys);
-      (fun () ->
-        check_string row_id "route_owner" facts.candidate_fact_route_owner
-          carrier.candidate_route_owner);
-      (fun () ->
-        check_string row_id "solver_policy" facts.candidate_fact_solver_policy
-          carrier.candidate_solver_policy);
-      (fun () ->
-        check_string row_id "admission_status"
-          facts.candidate_fact_admission_status
-          carrier.candidate_admission_status);
-      (fun () ->
-        check_string row_id "next_support_step"
-          facts.candidate_fact_next_support_step
-          carrier.candidate_next_support_step);
     ]
   in
   let rec run = function
@@ -4663,82 +3605,6 @@ let validate_positive_shape_production_promotion_carrier
         check_string row_id "next_support_step"
           facts.positive_shape_production_fact_next_support_step
           carrier.positive_shape_production_next_support_step);
-    ]
-  in
-  let rec run = function
-    | [] -> Ok ()
-    | check :: rest -> (
-        match check () with Ok () -> run rest | Error _ as error -> error)
-  in
-  run checks
-
-let validate_guarded_candidate_row_facts (carrier : guarded_candidate_carrier)
-    (facts : guarded_candidate_row_facts) =
-  let row_id = facts.candidate_row_fact_row_id in
-  let expected_family_key =
-    Option.value facts.candidate_row_fact_source_file ~default:""
-    ^ " :: "
-    ^ Option.value facts.candidate_row_fact_kernel_or_template ~default:""
-  in
-  let checks =
-    [
-      (fun () ->
-        if
-          String.equal facts.candidate_row_fact_carrier_id
-            carrier.candidate_carrier_id
-        then Ok ()
-        else
-          Error
-            (Field_mismatch
-               {
-                 row_id;
-                 field = "carrier_id";
-                 expected = carrier.candidate_carrier_id;
-                 actual = facts.candidate_row_fact_carrier_id;
-               }));
-      (fun () ->
-        check_present_string row_id "source_file"
-          facts.candidate_row_fact_source_file);
-      (fun () ->
-        check_present_string row_id "kernel_or_template"
-          facts.candidate_row_fact_kernel_or_template);
-      (fun () ->
-        check_string row_id "family_key" facts.candidate_row_fact_family_key
-          expected_family_key);
-      (fun () ->
-        check_string row_id "first_blocker"
-          facts.candidate_row_fact_first_blocker carrier.candidate_first_blocker);
-      (fun () ->
-        check_required_fact_statuses row_id carrier.candidate_required_fact_keys
-          facts.candidate_row_fact_required_fact_statuses);
-      (fun () -> check_candidate_readiness row_id facts);
-      (fun () ->
-        check_string row_id "solver_policy"
-          facts.candidate_row_fact_solver_policy carrier.candidate_solver_policy);
-      (fun () ->
-        check_string row_id "admission_status"
-          facts.candidate_row_fact_admission_status
-          carrier.candidate_admission_status);
-      (fun () ->
-        check_int row_id "fresh_obligation_artifacts"
-          facts.candidate_row_fact_fresh_obligation_artifacts 0);
-      (fun () ->
-        check_int row_id "solver_runs" facts.candidate_row_fact_solver_runs 0);
-      (fun () ->
-        check_int row_id "pre_solver_runs"
-          facts.candidate_row_fact_pre_solver_runs 0);
-      (fun () ->
-        check_int row_id "new_guarded_family_admissions"
-          facts.candidate_row_fact_new_guarded_family_admissions 0);
-      (fun () ->
-        check_bool row_id "manifest_verdict_fields_changed"
-          facts.candidate_row_fact_manifest_verdict_fields_changed false);
-      (fun () ->
-        check_bool row_id "lookup_rows_added"
-          facts.candidate_row_fact_lookup_rows_added false);
-      (fun () ->
-        check_bool row_id "shortcut_keying_used"
-          facts.candidate_row_fact_shortcut_keying_used false);
     ]
   in
   let rec run = function

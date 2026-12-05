@@ -16,10 +16,6 @@ let expect_error = function
   | Ok _ -> Alcotest.fail "expected error"
   | Error error -> error
 
-let expect_some label = function
-  | Some value -> value
-  | None -> Alcotest.fail (label ^ " unexpectedly missing")
-
 let nvar name = Var (Variable.from_name name)
 
 let has_conjunct expected actual =
@@ -258,10 +254,6 @@ let solve_tri_symbolic_row_ids rows =
   List.map
     (fun row -> row.Launch_contract_generator.solve_tri_symbolic_row_id)
     rows
-
-let carrier_template_dimensions carrier =
-  List.map Launch_contract_generator.symbolic_template_dimension_to_string
-    carrier.Launch_contract_generator.carrier_template_dimensions
 
 let is_gla_contract (row : LC.t) =
   match row.family with LC.Gla -> true | _ -> false
@@ -1379,121 +1371,6 @@ let test_solve_tri_family_contract_guards () : unit =
     "blocker records non-solver provenance" true
     (string_contains blocker_dump "provenance rather than solver input")
 
-let test_solve_tri_symbolic_dimension_carrier () : unit =
-  let l117 = expect_ok (LC.of_row_id "L117") in
-  let l118 = expect_ok (LC.of_row_id "L118") in
-  let l072 = expect_ok (LC.of_row_id "L072") in
-  let carrier =
-    expect_some "L117 symbolic dimension carrier"
-      (LC.symbolic_dimension_carrier l117)
-  in
-  ignore
-    (expect_some "L118 symbolic dimension carrier"
-       (LC.symbolic_dimension_carrier l118));
-  Alcotest.(check (option string))
-    "ordinary row has no symbolic dimension carrier" None
-    (Option.map
-       (fun carrier -> carrier.Launch_contract_generator.carrier_source_file)
-       (LC.symbolic_dimension_carrier l072));
-  Alcotest.(check string)
-    "carrier source file" "llama.cpp/ggml/src/ggml-cuda/solve_tri.cu"
-    carrier.Launch_contract_generator.carrier_source_file;
-  Alcotest.(check string)
-    "carrier source kernel" "solve_tri_f32_fast"
-    carrier.Launch_contract_generator.carrier_source_kernel_family;
-  Alcotest.(check string)
-    "carrier source width variable" "k"
-    carrier.Launch_contract_generator.carrier_source_width_variable;
-  Alcotest.(check string)
-    "carrier source width relation" "k == K"
-    carrier.Launch_contract_generator.carrier_source_width_relation;
-  Alcotest.(check (list string))
-    "carrier template dimensions"
-    [ "n_template=64"; "k_template=K" ]
-    (carrier_template_dimensions carrier);
-  Alcotest.(check string)
-    "carrier blockDim" "[32, K, 1]"
-    (Launch_contract_generator.symbolic_dim3_to_string
-       carrier.Launch_contract_generator.carrier_block_dim);
-  Alcotest.(check (list int))
-    "carrier symbolic K values"
-    [ 32; 16; 14; 12; 10; 8; 6; 4; 2; 1 ]
-    (Launch_contract_generator.symbolic_dimension_candidate_values
-       carrier.Launch_contract_generator.carrier_block_dim.symbolic_dim_y);
-  Alcotest.(check (list string))
-    "carrier launch branch conditions"
-    [ "n == 64"; "case K in {32, 16, 14, 12, 10, 8, 6, 4, 2, 1}" ]
-    carrier.Launch_contract_generator.carrier_launch_branch_conditions;
-  Alcotest.(check bool)
-    "carrier records positive K guard" true
-    (List.mem "K > 0"
-       carrier.Launch_contract_generator.carrier_positive_shape_guards);
-  Alcotest.(check bool)
-    "carrier preserves symbolic blockDim.y" true
-    (List.mem "blockDim.y == K"
-       carrier.Launch_contract_generator.carrier_positive_shape_guards);
-  Alcotest.(check int)
-    "carrier explicit subgroup size" 32
-    carrier.Launch_contract_generator.carrier_subgroup_size;
-  Alcotest.(check string)
-    "carrier route owner" "Memory_event.Subgroup_obligation"
-    carrier.Launch_contract_generator.carrier_route_owner;
-  Alcotest.(check (list string))
-    "carrier lookup anchors" [ "L117"; "L118" ]
-    carrier.Launch_contract_generator.carrier_lookup_anchor_row_ids;
-  Alcotest.(check (list string))
-    "carrier unpromoted rows"
-    [ "L119"; "L120"; "L121"; "L122"; "L123"; "L124"; "L125"; "L126" ]
-    carrier.Launch_contract_generator.carrier_unpromoted_row_ids;
-  Alcotest.(check (list string))
-    "carrier excluded rows" [ "L116"; "L127"; "L128" ]
-    carrier.Launch_contract_generator.carrier_excluded_row_ids
-
-let test_host_template_candidate_carrier_is_non_admission () : unit =
-  let carrier = LCG.host_template_specialization_candidate_carrier in
-  Alcotest.(check string)
-    "carrier id" "s447_host_template_specialization"
-    carrier.Launch_contract_generator.candidate_carrier_id;
-  Alcotest.(check string)
-    "carrier blocker" "template_args_unresolved_or_conflicting"
-    carrier.Launch_contract_generator.candidate_first_blocker;
-  Alcotest.(check string)
-    "carrier stage" "blocked_at_host_or_template_specialization"
-    carrier.Launch_contract_generator.candidate_proof_ladder_stage;
-  Alcotest.(check int)
-    "affected families" 54
-    carrier.Launch_contract_generator.candidate_affected_family_count;
-  Alcotest.(check bool)
-    "carrier requires template args" true
-    (List.mem "concrete_template_args"
-       carrier.Launch_contract_generator.candidate_required_fact_keys);
-  Alcotest.(check bool)
-    "carrier requires macro profile" true
-    (List.mem "macro_profile"
-       carrier.Launch_contract_generator.candidate_required_fact_keys);
-  Alcotest.(check string)
-    "carrier is not solver input" "not_solver_input"
-    carrier.Launch_contract_generator.candidate_solver_policy;
-  Alcotest.(check string)
-    "carrier does not admit proof" "blocked_no_fresh_obligation"
-    carrier.Launch_contract_generator.candidate_admission_status;
-  (match LC.of_row_id "L003" with
-  | Error (LC.Unknown_row "L003") -> ()
-  | Ok _ -> Alcotest.fail "S447 carrier unexpectedly admitted L003 lookup row"
-  | Error error -> Alcotest.fail (LC.error_to_string error));
-  let rendered =
-    String.concat "\n"
-      (LCG.guarded_candidate_carrier_lines
-         LCG.host_template_specialization_candidate_carrier)
-  in
-  Alcotest.(check bool)
-    "rendered carrier records task-local route" true
-    (string_contains rendered
-       "Launch_contract_generator.guarded_candidate_carrier");
-  Alcotest.(check bool)
-    "rendered carrier records non-solver status" true
-    (string_contains rendered "solver_policy: not_solver_input")
-
 let test_template_argument_resolution_carrier_is_non_admission () : unit =
   let carrier = LCG.template_argument_resolution_carrier in
   Alcotest.(check string)
@@ -2366,38 +2243,6 @@ let test_unselected_solve_tri_neighbors_are_not_lookup_rows () : unit =
       "L128";
     ]
 
-let all_family_frontier_family family_id =
-  match
-    List.find_opt
-      (fun family -> String.equal family.LCG.all_family_id family_id)
-      LCG.all_family_frontier_families
-  with
-  | Some family -> family
-  | None -> Alcotest.fail ("missing all-family frontier family " ^ family_id)
-
-let test_all_family_frontier_inventory_shape () : unit =
-  Alcotest.(check int)
-    "full family count" 95 LCG.all_family_frontier_family_count;
-  Alcotest.(check int) "full row count" 146 LCG.all_family_frontier_row_count;
-  let first = all_family_frontier_family "F001" in
-  Alcotest.(check (list string))
-    "F001 rows" [ "L001" ] first.LCG.all_family_rows;
-  Alcotest.(check string)
-    "F001 baseline status" "blocked"
-    (LCG.all_family_frontier_status_to_string
-       first.LCG.all_family_baseline_status);
-  let atomic = all_family_frontier_family "F040" in
-  Alcotest.(check string)
-    "F040 baseline status" "unsupported"
-    (LCG.all_family_frontier_status_to_string
-       atomic.LCG.all_family_baseline_status);
-  Alcotest.(check (option string))
-    "F040 unsupported category" (Some "atomic")
-    atomic.LCG.all_family_unsupported_category;
-  let wkv7 = all_family_frontier_family "F095" in
-  Alcotest.(check (list string))
-    "F095 rows" [ "L145"; "L146" ] wkv7.LCG.all_family_rows
-
 let tests =
   [
     ("GLa L072 contract shape", `Quick, test_gla_l072_contract_shape);
@@ -2461,12 +2306,6 @@ let tests =
     ( "solve-tri family contract guards",
       `Quick,
       test_solve_tri_family_contract_guards );
-    ( "solve-tri symbolic dimension carrier",
-      `Quick,
-      test_solve_tri_symbolic_dimension_carrier );
-    ( "host/template candidate carrier is non-admission",
-      `Quick,
-      test_host_template_candidate_carrier_is_non_admission );
     ( "template-argument resolution carrier is non-admission",
       `Quick,
       test_template_argument_resolution_carrier_is_non_admission );
@@ -2485,9 +2324,6 @@ let tests =
     ( "exact-evidence manifest promotion policy carrier records S487",
       `Quick,
       test_exact_evidence_manifest_promotion_policy_carrier_records_s487 );
-    ( "all-family frontier imports full inventory",
-      `Quick,
-      test_all_family_frontier_inventory_shape );
     ( "solve-tri neighbors are not lookup rows",
       `Quick,
       test_unselected_solve_tri_neighbors_are_not_lookup_rows );
