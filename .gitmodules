@@ -1,0 +1,4 @@
+[submodule "third_party/c-to-json"]
+	path = third_party/c-to-json
+	url = https://github.com/ArberSephirotheca/c-to-json.git
+	branch = faial-subgroup-toolchain

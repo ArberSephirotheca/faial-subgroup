@@ -37,6 +37,18 @@ This fork adds explicit subgroup memory and participation checks. The Docker
 images and downloads above are upstream Faial; build this checkout to use the
 extension.
 
+The CUDA translator is the c-to-json fork in `third_party/c-to-json` (a git
+submodule on its `faial-subgroup-toolchain` branch, the version the examples
+expect). It needs LLVM/Clang with `llvm-config` on `PATH`. Build and install
+it once:
+
+```bash
+export PATH="$(brew --prefix llvm@20)/bin:$PATH"   # macOS with Homebrew
+git submodule update --init third_party/c-to-json
+make -C third_party/c-to-json install DESTDIR="$HOME/.local/c-to-json"
+export PATH="$HOME/.local/c-to-json/bin:$PATH"
+```
+
 With `cu-to-json` on `PATH`, a small checked-in example can be run as follows:
 
 ```bash
