@@ -10,7 +10,8 @@ from the export is what the analysis goes on to check.
 
 The file is written before the analysis starts and the analysis then runs as
 usual, so one run gives the protocol and the verdict. Add `--stop-at=map` to
-skip the analysis.
+skip the analysis of an ordinary kernel; a subgroup kernel then stops with an
+error (exit 123) after the file is written.
 
 ```
 faial-drf --block-dim 128 --export-protocol k.json kernel.cu                 # verdict + k.json
@@ -63,15 +64,17 @@ analysis assumes about the variable on account of its type (or of an
 assumption that replaced it); it is what `Params.to_bexp` conjoins.
 
 `VAR` is `{ "name", "var_kind" }`, plus `"label"` and `"location"` where the
-variable is introduced (a `PARAM`, a loop, a `decl`). `var_kind` is one of
+variable is introduced (a `PARAM`, a loop, a `decl`), each only when the
+variable has one: the key is left out, not `null`. `var_kind` is one of
 `kernel-parameter`, `gpu-runtime`, `loop-variable`, `decl`, `synthesized`,
 `launch-parameter`, `read-result`, `function-result`, `atomic-result`, `array`.
 
 `TYPE` is `{ "spelling", "scalar": SCALAR | null, "width": <bytes or null> }`.
 `SCALAR` is `{ "name", "kind": "sint" | "uint" | "float" | "bool", "bytes" }`.
 
-`LOCATION` is `{ "filename", "line", "col_start", "col_finish" }`, 1-based, or
-`null` for a node the front end synthesised.
+`LOCATION` is `{ "filename", "line", "col_start", "col_finish" }`, 1-based,
+with `col_finish` one past the last column, or `null` when the filename is
+empty (for example, a node the front end synthesised).
 
 ## Statements
 
@@ -80,8 +83,8 @@ itself.
 
 | `kind` | Fields |
 |---|---|
-| `access` | `id` (integer, or `null` before ids are assigned), `array` (name), `index` (list of `NEXP`, one per dimension), `mode`, `location`. `mode` is `"read"`, or `"write"` with `payload` (the literal stored, or `null`; two stores of one literal are taken not to conflict), or `"atomic"` with `atomic: { "name", "operation" }` |
-| `sync` | `mode` (`arrive`, `wait`, `arrive_and_wait`, `arrive_and_drop`), `id` (`NEXP`: the barrier slot), `participants` (`NEXP` or `null`), `syncthreads` (`true` for `__syncthreads()`), `location` |
+| `access` | `id` (integer, or `null` before ids are assigned), `array` (name), `index` (list of `NEXP`, one per dimension), `mode`, `location`. `mode` is `"read"`, or `"write"` with `payload` (the literal stored, or `null`; two stores of one literal are taken not to conflict), or `"atomic"` with `atomic: { "name", "operation" }`: `name` is the CUDA name with its scope suffix (`atomicAdd_block`), and `operation` is `{ "name", "operands" }`, with one operand (two for CAS: expected, then new), `null` where the front end could not lower it |
+| `sync` | `mode` (`arrive`, `wait`, `arrive_and_wait`, `arrive_and_drop`), `id` (`NEXP`: the barrier slot), `participants` (`NEXP` or `null`), `syncthreads` (`true` for an `arrive_and_wait` on slot 0 with no participants: `__syncthreads()`, and also PTX `bar.sync 0`), `location` |
 | `if` | `cond` (`BEXP`), `then`, `else` (bodies) |
 | `loop` | `var` (`VAR`), `type` (`SCALAR`), `direction` (`increase`, `decrease`), `lower`, `upper` (`NEXP`, both inclusive), `step` (`{ "op": "add" | "mul", "by": NEXP }`), `cond` (`BEXP`: an extra predicate on the variable), `where` (`BEXP`), `body` |
 | `decl` | `var` (`VAR`), `type` (`TYPE`), `cond` (`BEXP`: what is assumed of the variable), `body`. A variable nothing else constrains, such as the value of an expression the front end could not read |
@@ -103,7 +106,7 @@ takes should use `where` rather than rebuild it from `lower`, `upper` and
 | `binary` | `op`, `lhs`, `rhs`, and `signed` (boolean) for `add`, `sub`, `mul`, `div`, `mod`, `shr`. The other operators are `shl`, `bit_and`, `bit_or`, `bit_xor` |
 | `unary` | `op` (`neg`, `bit_not`), `arg` |
 | `convert` | `type` (`SCALAR`), `arg`: a C conversion to that type |
-| `read` | `array`, `version`, `type` (`SCALAR` or `null`), `address`, `args`: the value a load yields. Two `read` nodes with the same array, version and arguments are the same value. The printed form is `$read_ARRAY(version, args)` |
+| `read` | `array`, `version`, `type` (`SCALAR` or `null`), `address` (boolean), `args`: the value a load yields. Two `read` nodes with the same array, version and arguments are the same value. The printed form is `$read_ARRAY(version, args)` |
 | `call` | `name`, `args`: a function the analysis does not interpret |
 | `if` | `cond` (`BEXP`), `then`, `else` |
 | `cast_int` | `arg` (`BEXP`): 1 if it holds, else 0 |
@@ -129,7 +132,7 @@ a `read`'s type gives.
 ## What the export does not say
 
 It is the protocol, so it has the accesses and the conditions under which they
-happen, and not the values stored. It is as good as the inference that built
+happen; of the values stored, only a write's literal `payload`. It is as good as the inference that built
 it: an expression the front end could not read is a `decl` of an unconstrained
 variable, and a pointer view whose step is not known reaches the array at an
 unconstrained index.

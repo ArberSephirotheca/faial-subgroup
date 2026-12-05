@@ -102,6 +102,7 @@ The ordinary local pipeline still follows the original MAP shape:
 Protocols.Kernel
   -> Wellformed
   -> Aligned
+  -> Delinearize
   -> Phasesplit
   -> Locsplit
   -> Flatacc
@@ -109,33 +110,41 @@ Protocols.Kernel
   -> Z3
 ```
 
-`drf/README.md` documents the stages. The important semantic boundary is
+`drf/README.md` maps the main modules, but it is not a complete stage list; it
+has no row for `delinearize.ml`. The important semantic boundary is
 `Flatacc -> Symbexp`. After phase splitting and location splitting, each
 ordinary proof obligation is a two-thread formula over one array in one
 workgroup phase.
 
-The current implementation also exposes that boundary through
-`drf/lib/memory_event.ml`. For ordinary kernels, an access event is:
+`drf/lib/symbexp.ml` builds that formula directly. `drf/lib/memory_event.ml`
+has no ordinary event type; it serves only the subgroup route. For one array
+in one phase, each task selects one of the flat conditional accesses
+`a_1 .. a_n`, and each access carries its own condition (the runtime
+condition is conjoined into it), mode, write value, and index:
 
 ```text
-e_ord =
-  < id, workgroup_phase, mode, location, index,
-    source_guard, runtime_condition >
+access_k(task) =
+  access_id(task) = k
+  and cond_k(task)
+  and mode(task) = mode_k
+  and write_value(task) = value_k
+  and index(task) = index_k(task)
+
+obligation_ord =
+  precondition(task1)
+  and precondition(task2)
+  and (access_1(task1) or ... or access_n(task1))
+  and (access_1(task2) or ... or access_n(task2))
+  and access_id(task1) <= access_id(task2)
+  and same_index(index(task1), index(task2)) and index(task1) >= 0
+  and conflict(mode(task1), mode(task2))
+  and not benign_write(task1, task2)
 ```
 
-For a pair of ordinary events in the same location phase, the proof obligation
-has the shape:
-
-```text
-obligation_ord(e1, e2) =
-  distinct_thread(task1, task2)
-  and source_guard_1(task1)
-  and source_guard_2(task2)
-  and runtime_condition_1(task1)
-  and runtime_condition_2(task2)
-  and same_index(index_1(task1), index_2(task2))
-  and conflict(mode_1, mode_2)
-```
+The architecture's distinct-thread clause reaches the formula through the
+kernel precondition, so the formula has no separate `distinct_thread` term. `benign_write` holds when both
+accesses are writes of the same statically known value. Atomic-result axioms
+are also conjoined.
 
 Z3 proves DRF for the obligation when the formula is unsatisfiable. A satisfying
 model is a concrete race witness for that obligation. Unknown and timeout
@@ -169,14 +178,17 @@ same_subgroup_cfg(i, j) =
 ```
 
 `Inference.Subgroup_matrix.Target_config.same_subgroup` implements this
-predicate. Missing subgroup size is an error for subgroup or WMMA kernels. The
+predicate. Without `--subgroup-size`, the CLI sends every kernel, including
+subgroup and WMMA kernels, through the ordinary path. A missing subgroup size
+is an error (`Missing_subgroup_config`) only for callers of the
+`Subgroup_source.route_program` API that pass no target configuration. The
 analysis does not infer a lane mapping from CUDA source text.
 
 ### Extended Event Language
 
 The extension keeps workgroup phases and adds subgroup phase keys. A subgroup
 phase key is the ordered list of memory-ordering subgroup barrier site ids that
-have occurred since the current workgroup phase began:
+have occurred so far:
 
 ```text
 W in Nat
@@ -184,8 +196,11 @@ S in SiteId*
 phase = (W, S)
 ```
 
-A workgroup barrier with memory semantics increments `W` and resets the
-subgroup key. A subgroup barrier with memory semantics appends its site id to
+A workgroup barrier with memory semantics increments `W`. It does not reset
+`S` (`Phase.enter_workgroup` in `memory_event.ml` and `enter_workgroup_phase`
+in `subgroup_source.ml` keep it). This is harmless: candidate pairs are only
+formed within one `W`, and all accesses in one `W` share the carried prefix.
+A subgroup barrier with memory semantics appends its site id to
 `S`. Collective and matrix sites remain in the event stream for participation
 checking, but leave `(W, S)` unchanged. The implementation records these
 phases in `Memory_event.Subgroup_event.Phase`. These keys encode ordering for
@@ -242,22 +257,45 @@ instance; it does not turn that collective into a memory-ordering operation.
 
 ### Repeated Barrier Sites
 
-A static site id cannot distinguish loop iterations. Source extraction marks a
-site as `may_repeat` whenever it occurs in a `for`, `while`, or `do-while`
-condition, body, or increment. The subgroup phase encoding therefore does not
-classify a repeated memory-ordering barrier by static site alone. Instead, the
-subgroup route also retains Faial's aligned loop protocol and uses its memory
-verdict for this case. The aligned protocol preserves loop structure and does
-not merge executions from different iterations.
+A static site id cannot distinguish loop iterations. In the intended design,
+source extraction marks a site as `may_repeat` whenever it occurs in a `for`,
+`while`, or `do-while` condition, body, or increment. The subgroup phase
+encoding then does not classify a repeated memory-ordering barrier by static
+site alone: `Subgroup_event.from_subgroup_kernel` refuses it
+(`Repeated_dynamic_site_unsupported`), and the subgroup route uses the memory
+verdict of Faial's aligned loop protocol, which it also retains. The aligned
+protocol preserves loop structure and does not merge executions from different
+iterations.
 
-For a repeated workgroup barrier, this recovers Faial's ordinary loop-aware
-ordering. For a repeated subgroup barrier, the fallback omits subgroup-local
-ordering; this is conservative and can report a potential race that the scoped
-phase encoding could discharge. Participation remains checked by the subgroup
-uniformity analysis in both cases.
+For a repeated workgroup barrier, this design recovers Faial's ordinary
+loop-aware ordering. For a repeated subgroup barrier, the fallback omits
+subgroup-local ordering; this is conservative and can report a potential race
+that the scoped phase encoding could discharge. Participation remains checked
+by the subgroup uniformity analysis in both cases.
 
-Missing target facts and other unsupported boundaries remain inconclusive;
-only the repeated memory-ordering-barrier boundary invokes the loop protocol.
+Known soundness bug. The current implementation does not realize this design.
+Source extraction never sets `may_repeat`: `Subgroup_matrix.Site.make`
+defaults it to `false`, `subgroup_source.ml` creates every site without it,
+and only `drf/test/test_memory_event.ml` sets it. The refusal in
+`memory_event.ml` and the repeated-site fallback in `drf/bin/app.ml` therefore
+never trigger from CUDA input. A barrier inside a loop gets one static phase
+step, so an access after the barrier in iteration `i` and an access before the
+barrier in iteration `i + 1` are treated as barrier-separated, although no
+barrier separates them. For example, a loop of 4 iterations with the body
+`s[threadIdx.x] = v; __syncwarp(); v = s[(threadIdx.x + 1) % 32];`, block 32,
+and `--subgroup-size=32` is reported `drf_full: drf`, although the write of
+iteration `i + 1` races with the read of iteration `i`. The same loop with
+`__syncthreads()` and block 64, in a kernel that takes the subgroup route
+(for example, because it also calls `__syncwarp()`), is also reported DRF. The ordinary route reports both races. Until extraction
+marks loop sites, a subgroup-route DRF verdict is not sound for a kernel with
+a memory-ordering barrier inside a loop.
+
+The aligned loop protocol also runs when the per-site result is DRF and
+`needs_complete_memory_check` holds, that is, when the protocol has an access
+that no per-site memory effect matches, or when the matching effects name
+different arrays. `Subgroup_solver.supplement_with_protocol` then keeps both
+reports. Missing target facts and other unsupported boundaries remain
+inconclusive.
 
 ### Subgroup Memory Race Obligation
 
@@ -267,19 +305,26 @@ with invocation-domain facts and subgroup ordering:
 ```text
 obligation_subgroup(a, b) =
   invocation_domain(task1, task2, block_dim)
+  and block_index_domain
   and distinct_thread(task1, task2)
+  and precondition(task1)
+  and precondition(task2)
   and condition_a(task1)
   and condition_b(task2)
-  and same_location(location_a, location_b)
-  and footprint_overlap(footprint_a(task1), footprint_b(task2))
-  and conflict(mode_a, mode_b)
+  and same_index(index_a(task1), index_b(task2)) and index_a(task1) >= 0
   and not_ordered_by_subgroup_cfg(a, b)
 ```
 
+`Memory_event.Subgroup_obligation.obligation_goal` builds this conjunction.
+`invocation_domain` uses the concrete block dimension when one is supplied and
+otherwise a symbolic domain. `precondition` is the kernel's launch
+precondition. The formula has no footprint term.
+
 The implementation groups candidate pairs by workgroup phase and by memory
-location. Candidate generation is in
-`Memory_event.Subgroup_obligation.obligations_of_phased`. `Access.can_conflict`
-filters pairs that cannot race by access mode.
+location (array name), so location equality is not a formula term. Candidate
+generation is in `Memory_event.Subgroup_obligation.obligations_of_phased`.
+`Access.can_conflict` filters pairs that cannot race by access mode, so mode
+conflict is a pre-filter rather than a formula term.
 
 Z3 receives one obligation at a time. Unsat means no race exists for that
 obligation under the supplied source, launch, and target facts. Sat means the
@@ -327,26 +372,29 @@ The analysis deliberately separates memory DRF from subgroup well-definedness.
 A kernel can have no memory race obligations and still fail the full verdict if
 a subgroup or matrix operation is called under non-uniform control.
 
-### Guarded Family Admission
+### Guarded Family Contracts
 
 The original MAP formalization can quantify over symbolic loop bounds and
 array sizes, but implementation-level CUDA verification also needs launch and
 template facts. The local ggml-cuda campaign records those facts as guarded
 family contracts.
 
-A family proof is admitted only when the generator has enough facts to create
-fresh obligations:
+A contract only supplies facts to the analysis:
 
 ```text
 family F(theta)
 guard G(theta)
 obligations Q(F, G)
 
-admit(F, G) =
-  source_and_launch_facts_complete(F, G)
-  and Q(F, G) is fresh
-  and forall q in Q(F, G). classify(q) in { unsat, pre_solver_unsat }
+contract(F, G) supplies:
+  block dimension and template parameter values
+  G as a kernel precondition (ordinary route, Launch_contract.apply_to_kernel)
 ```
+
+The implementation has no admission, freshness, or row-acceptance step; that
+code was removed with the launch-contract carriers. A contract never replaces
+a solver result: the verdict still comes from the classification of each
+obligation in `Q(F, G)`.
 
 The guard is part of the proof input. Example guard facts include positive
 shape dimensions, template constants, block dimensions, grid dimensions, and
@@ -361,11 +409,11 @@ kernel-specific relations such as `C / H = HEAD_SIZE`.
 | --- | --- | --- |
 | Unit of analysis | One protocol per array, checked one synchronization-free phase at a time (PDF pp. 7-8, Section 3.1). | One unified memory-event stream, grouped by workgroup phase and memory location. Subgroup phase keys refine ordering inside a workgroup phase. |
 | Synchronization | Workgroup synchronization splits protocols. Synchronization does not appear inside the MAP syntax (PDF p. 7, Section 3.1). | Workgroup barriers still split phases. Subgroup barriers with memory semantics update subgroup phase keys without ordering different subgroups. Data-exchange and matrix collectives impose participation requirements but do not update memory phases. |
-| Thread identity | The semantics uses a thread id `i` and checks pairs of different threads (PDF p. 8, Figure 3; PDF p. 16, Section 4.3). | The two-thread model is preserved. Target configuration maps CUDA thread coordinates to subgroup identity. Missing target configuration is unsupported. |
+| Thread identity | The semantics uses a thread id `i` and checks pairs of different threads (PDF p. 8, Figure 3; PDF p. 16, Section 4.3). | The two-thread model is preserved. Target configuration maps CUDA thread coordinates to subgroup identity. Without a target configuration, the CLI uses the ordinary path. |
 | Memory access shape | Scalar array access `o[e]` (PDF p. 7, Figure 2). | Ordinary scalar accesses extracted from subgroup kernels. |
 | Race predicate | Same array index, different threads, same trace, and at least one write (PDF p. 16, Section 4.3). | Same ordinary memory location, different projected tasks, conflicting modes, same workgroup phase, and no subgroup ordering. |
 | Symbolic approximation | CI/DI classify whether symbolic variables can affect control or indexes. CIDI alarms are true positives (PDF pp. 9-11 and 16, Sections 3.2 and 4.3). | The extension does not add a CI/DI theorem. The implemented proof accepts DRF only from unsat/pre-solver-unsat obligations plus subgroup-uniform control. |
-| Source inference | The paper infers MAPs from a synchronized source language and proves action-set soundness (PDF pp. 14-16, Sections 4.2-4.4). | The local source layer dispatches ordinary kernels to the existing path and subgroup/WMMA kernels to an explicit subgroup/matrix IR. Unsupported source features fail before ordinary lowering. |
+| Source inference | The paper infers MAPs from a synchronized source language and proves action-set soundness (PDF pp. 14-16, Sections 4.2-4.4). | With `--subgroup-size`, the local source layer dispatches ordinary kernels to the existing path and subgroup/WMMA kernels to an explicit subgroup/matrix IR; without it, every kernel takes the existing path. On the subgroup route, unsupported source features fail before ordinary lowering, but the subgroup collector skips inline assembly. |
 | Mechanization status | The supplied paper reports a Coq mechanization of the stated theorems (PDF p. 16, Section 4.4). | The subgroup/matrix extension is an executable OCaml analysis and a specification note. The extension is not yet mechanized as a Coq theorem. |
 | True-positive claim | CIDI racy alarms are true positives under the paper theorem (PDF p. 16, Theorem 4.5). | The current extension makes a DRF claim for proved obligations. The extension does not claim that every subgroup-path SAT result is covered by a new true-positive theorem. |
 
@@ -374,8 +422,9 @@ kernel-specific relations such as `C / H = HEAD_SIZE`.
 The local implementation adds the following logical concepts.
 
 1. Explicit subgroup target configuration.
-   The analysis requires a CUDA-like x-contiguous subgroup mapping and a
-   concrete subgroup size for subgroup/WMMA kernels.
+   The subgroup route requires a CUDA-like x-contiguous subgroup mapping and a
+   concrete subgroup size (`--subgroup-size`). Without that option,
+   subgroup/WMMA kernels take the ordinary path.
 
 2. Subgroup phase keys.
    Workgroup phases remain the outer race-checking unit. Subgroup operations
@@ -390,24 +439,28 @@ The local implementation adds the following logical concepts.
 
 4. Matrix footprints.
    WMMA load/store operations are represented as cooperative rectangular
-   footprints. Conflicts with other memory operations are still checked against
-   those footprints.
+   footprints. The footprints add no memory obligations; matrix collectives
+   are participation-only events for the uniformity check.
 
 5. Ordinary memory inside subgroup kernels.
    Scalar shared/global reads and writes in kernels that also contain subgroup
    or WMMA operations are recorded in the same subgroup-aware event stream.
 
 6. Guarded family contracts.
-   Template and launch facts are explicit proof inputs. A family-level row is
-   only accepted after guarded facts generate fresh obligations that are proved
-   unsat or discharged by a structural pre-solver rule.
+   Template and launch facts are explicit proof inputs. A contract only
+   supplies these facts; it has no row-acceptance step and never replaces the
+   classification of an obligation.
 
 7. Fail-closed unsupported boundary.
-   Missing subgroup size, missing lane mapping, unresolved template facts,
-   unsupported direct subgroup intrinsics, async operations without a modeled
-   synchronization boundary, CUB, and inline assembly are not silently
-   analyzed by the ordinary MAP path. Repeated
-   memory-ordering barriers use the loop-aware protocol described above.
+   The boundary applies only on the subgroup route. Without `--subgroup-size`,
+   every kernel takes the ordinary MAP path. On the subgroup route,
+   unsupported expressions, participation control, and matrix calls stop the
+   analysis instead of falling back to the ordinary MAP path. Inline assembly
+   is not fail-closed: ordinary lowering turns recognized PTX templates into
+   synchronization and drops unknown templates with a warning, and the
+   subgroup collector skips inline assembly. Repeated memory-ordering barriers
+   are intended to use the loop-aware protocol described above, but the
+   current extraction does not trigger it (see the known soundness bug).
 
 ## Code Map
 
@@ -421,8 +474,8 @@ faial/inference/lib/subgroup_source.ml
   CUDA source dispatch into ordinary Imp or subgroup/matrix IR.
 
 faial/drf/lib/memory_event.ml
-  Ordinary memory-event boundary, subgroup event stream, subgroup ordering,
-  and two-task proof formulas.
+  Subgroup-route event stream, subgroup ordering, and two-task proof
+  formulas. Ordinary kernels use drf/lib/symbexp.ml instead.
 
 faial/drf/lib/subgroup_uniformity.ml
   Subgroup-uniform control classification and drf_full composition.
@@ -450,7 +503,7 @@ The accepted DRF statement for a supported subgroup kernel is:
 Given:
   explicit target configuration cfg
   accepted source extraction E
-  accepted launch/template/shape guard G
+  supplied launch/template/shape guard G
   generated ordinary-memory obligations Q
   generated subgroup uniformity obligations U
 
@@ -463,6 +516,11 @@ Then:
   events under cfg, E, and G.
 ```
 
-The statement is intentionally guarded. Unsupported CUDA features, missing
-source facts, missing launch facts, and unresolved template facts prevent
-obligation generation rather than producing a DRF verdict.
+The statement is intentionally guarded. Unsupported CUDA features on the
+subgroup route, missing source facts, and unresolved template facts prevent
+obligation generation rather than producing a DRF verdict. Missing launch
+facts do not: without a block dimension, each obligation uses a symbolic
+invocation domain (`blockDim > 0` and `0 <= threadIdx < blockDim` for both
+tasks). Unknown inline PTX is dropped rather than rejected. The current
+implementation does not meet the statement for a kernel with a
+memory-ordering barrier inside a loop (see the known soundness bug).
