@@ -111,6 +111,11 @@ empty-constructor representation of implicit initialization. They must not be
 reinterpreted as aliases. Unresolved aliases required by subgroup extraction
 are errors; these strict checks do not alter ordinary `D_to_imp` lowering.
 Recognizing a `__restrict__` pointer type does not itself add a no-alias proof.
+Inline struct fields retain the containing element's offset: for
+`p = blocks + row`, `p->qs[lane]` accesses `blocks.qs[row, lane]`,
+and `p->d` accesses `blocks.d[row]`. Direct and aliased spellings use the
+same coordinates. Invalidated aliases and indirection through a field of an
+aliased struct fail explicitly; this is not a general byte-layout or union model.
 
 ## WMMA
 

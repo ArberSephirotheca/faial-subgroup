@@ -2782,6 +2782,66 @@ let test_subgroup_memory_recovers_nested_aggregate_indices () : unit =
       end
   | _ -> Alcotest.fail "aggregate test did not use subgroup routing"
 
+let test_struct_pointer_fields_preserve_offset () : unit =
+  let field root name index =
+    D_lang.make_subscript
+      ~path:(Field_path.root (var root) |> Field_path.select name)
+      ~index ~ty:J_type.int ~location:Stage0.Location.empty ()
+  in
+  let code =
+    D_lang.Stmt.from_list
+      [
+        DeclStmt [ decl ~ty:pointer_ty "dst" (pointer_offset "blocks" "row") ];
+        write_stmt (field "dst" "qs" [ ident "lane" ]);
+        write_stmt (field "dst" "d" []);
+        DeclStmt [ decl ~ty:pointer_ty "other" (ident ~ty:pointer_ty "dst") ];
+        write_stmt (field "other" "d" []);
+        syncwarp_stmt;
+      ]
+  in
+  match
+    Source.route_program ~target_config:(subgroup_config ())
+      [ D_lang.Def.Kernel (kernel "struct_pointer" code) ]
+    |> expect_route_ok
+  with
+  | [ Source.Subgroup_matrix subgroup ] ->
+      let accesses =
+        List.map
+          (fun (e : Source.ordinary_memory_effect) ->
+            (Variable.name e.access.array, Access.index_to_string e.access.index))
+          subgroup.ordinary_memory_effects
+      in
+      Alcotest.(check (list (pair string string)))
+        "field address and alias identity"
+        [
+          ("blocks.qs", "[row, lane]");
+          ("blocks.d", "[row]");
+          ("blocks.d", "[row]");
+        ]
+        accesses
+  | _ -> Alcotest.fail "struct pointer did not use subgroup routing"
+
+let test_invalid_struct_pointer_field_fails () : unit =
+  let code =
+    D_lang.Stmt.from_list
+      [
+        DeclStmt [ decl ~ty:pointer_ty "dst" (pointer_offset "blocks" "row") ];
+        assign "row" (IntegerLiteral 0);
+        write_stmt
+          (D_lang.make_subscript
+             ~path:(Field_path.root (var "dst") |> Field_path.select "d")
+             ~index:[] ~ty:J_type.int ~location:Stage0.Location.empty ());
+        syncwarp_stmt;
+      ]
+  in
+  match
+    Source.route_program ~target_config:(subgroup_config ())
+      [ D_lang.Def.Kernel (kernel "invalid_struct_pointer" code) ]
+  with
+  | Error (Source.Unsupported_expression _) -> ()
+  | Error error -> Alcotest.fail (Source.error_to_string error)
+  | Ok _ -> Alcotest.fail "invalidated struct pointer was accepted"
+
 let test_pure_device_helper_result_is_memory_global () : unit =
   let uint2_ty = ty "uint2" in
   let fastdiv =
@@ -3188,6 +3248,12 @@ let tests : unit Alcotest.test_case list =
     ( "subgroup memory excludes thread-private arrays",
       `Quick,
       test_subgroup_memory_excludes_thread_private_arrays );
+    ( "struct pointer fields preserve offset",
+      `Quick,
+      test_struct_pointer_fields_preserve_offset );
+    ( "invalid struct pointer field fails",
+      `Quick,
+      test_invalid_struct_pointer_field_fails );
     ( "subgroup memory recovers nested aggregate indices",
       `Quick,
       test_subgroup_memory_recovers_nested_aggregate_indices );

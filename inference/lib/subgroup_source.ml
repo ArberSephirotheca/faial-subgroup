@@ -1488,49 +1488,89 @@ let access_of_subscript (state : collect_state) ~(mode : Access.Mode.t)
     ~(context : string) (subscript : D_lang.d_subscript) :
     (Access.t, error) result =
   let ( let* ) = Result.bind in
-  let* index =
-    map_result_list (nexp_of_expr ~context) (D_lang.subscript_index subscript)
+  (* Resolve the struct pointer before projecting a field. Its offset indexes
+     the struct array, not the array stored inside the selected field. *)
+  let* field_access =
+    let path = subscript.path in
+    if Field_path.is_root path then Ok None
+    else if Variable.Set.mem path.root state.invalid_pointer_aliases then
+      unsupported_expr
+        ~context:(context ^ " invalidated struct pointer alias")
+        (Ident (Decl_expr.from_name path.root))
+    else
+      match Variable.Map.find_opt path.root state.pointer_aliases with
+      | Some alias when not (pointer_alias_is_available state alias) ->
+          unsupported_expr
+            ~context:(context ^ " invalidated struct pointer alias")
+            (Ident (Decl_expr.from_name path.root))
+      | Some _ when Field_path.is_deref path ->
+          Error
+            (Unsupported_expression
+               {
+                 context;
+                 expr =
+                   D_lang.subscript_to_s subscript
+                   ^ " (struct pointer field indirection)";
+               })
+      | alias when not (Field_path.is_deref path) ->
+          let* outer = map_result_list (nexp_of_expr ~context) path.index in
+          let source, offset =
+            match alias with
+            | Some alias -> (alias.source, alias.offset)
+            | None -> (path.root, Exp.Num 0)
+          in
+          let outer =
+            match outer with
+            | [] -> [ offset ]
+            | first :: rest -> Exp.n_plus offset first :: rest
+          in
+          let* inner =
+            map_result_list (nexp_of_expr ~context)
+              (List.concat_map
+                 (fun (s : D_lang.Expr.t Field_path.Step.t) -> s.index)
+                 path.steps
+              @ subscript.index)
+          in
+          let array =
+            Variable.update_name
+              (fun root -> String.concat "." (root :: Field_path.members path))
+              source
+          in
+          Ok
+            (Some
+               (Access.make ~array
+                  ~index:
+                    (List.map (normalize_solver_nexp state) (outer @ inner))
+                  ~mode))
+      | _ -> Ok None
   in
-  let index = List.map (normalize_solver_nexp state) index in
-  match
-    Variable.Map.find_opt
-      (D_lang.subscript_name subscript)
-      state.aggregate_aliases
-  with
-  | Some alias ->
-      Ok
-        {
-          Access.array = alias.aggregate_array;
-          id = Access.Id.unstamped;
-          index = alias.aggregate_index @ index;
-          mode;
-        }
+  match field_access with
+  | Some access -> Ok access
   | None -> (
-      if
-        Variable.Set.mem
+      let* index =
+        map_result_list (nexp_of_expr ~context)
+          (D_lang.subscript_index subscript)
+      in
+      let index = List.map (normalize_solver_nexp state) index in
+      match
+        Variable.Map.find_opt
           (D_lang.subscript_name subscript)
-          state.invalid_pointer_aliases
-      then
-        Error
-          (Unsupported_expression
-             {
-               context;
-               expr =
-                 D_lang.subscript_to_s subscript
-                 ^ " (pointer alias is path-dependent or invalidated)";
-             })
-      else
-        match
-          Variable.Map.find_opt
-            (D_lang.subscript_name subscript)
-            state.pointer_aliases
-        with
-        | None ->
-            Ok
-              (Access.make
-                 ~array:(D_lang.subscript_name subscript)
-                 ~index ~mode)
-        | Some alias when not (pointer_alias_is_available state alias) ->
+          state.aggregate_aliases
+      with
+      | Some alias ->
+          Ok
+            {
+              Access.array = alias.aggregate_array;
+              id = Access.Id.unstamped;
+              index = alias.aggregate_index @ index;
+              mode;
+            }
+      | None -> (
+          if
+            Variable.Set.mem
+              (D_lang.subscript_name subscript)
+              state.invalid_pointer_aliases
+          then
             Error
               (Unsupported_expression
                  {
@@ -1539,27 +1579,48 @@ let access_of_subscript (state : collect_state) ~(mode : Access.Mode.t)
                      D_lang.subscript_to_s subscript
                      ^ " (pointer alias is path-dependent or invalidated)";
                  })
-        | Some alias -> (
-            match (alias.offset, index) with
-            | Exp.Num 0, _ -> Ok (Access.make ~array:alias.source ~index ~mode)
-            | offset, [ linear ] ->
+          else
+            match
+              Variable.Map.find_opt
+                (D_lang.subscript_name subscript)
+                state.pointer_aliases
+            with
+            | None ->
                 Ok
-                  {
-                    Access.array = alias.source;
-                    id = Access.Id.unstamped;
-                    index = [ Exp.n_plus linear offset ];
-                    mode;
-                  }
-            | _, _ ->
+                  (Access.make
+                     ~array:(D_lang.subscript_name subscript)
+                     ~index ~mode)
+            | Some alias when not (pointer_alias_is_available state alias) ->
                 Error
                   (Unsupported_expression
                      {
                        context;
                        expr =
                          D_lang.subscript_to_s subscript
-                         ^ " (non-zero pointer offset on a non-linear \
-                            subscript)";
-                     })))
+                         ^ " (pointer alias is path-dependent or invalidated)";
+                     })
+            | Some alias -> (
+                match (alias.offset, index) with
+                | Exp.Num 0, _ ->
+                    Ok (Access.make ~array:alias.source ~index ~mode)
+                | offset, [ linear ] ->
+                    Ok
+                      {
+                        Access.array = alias.source;
+                        id = Access.Id.unstamped;
+                        index = [ Exp.n_plus linear offset ];
+                        mode;
+                      }
+                | _, _ ->
+                    Error
+                      (Unsupported_expression
+                         {
+                           context;
+                           expr =
+                             D_lang.subscript_to_s subscript
+                             ^ " (non-zero pointer offset on a non-linear \
+                                subscript)";
+                         }))))
 
 let condition_free_names (conditions : Exp.bexp list) : Variable.Set.t =
   List.fold_left
