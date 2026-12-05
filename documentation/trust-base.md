@@ -1,10 +1,8 @@
 # Trust Base
 
 This note states what a `faial-drf` verdict in this fork claims, what it
-trusts without checking, and where it is known to be incomplete. The
-details live in the [DRF guide](../drf/README.md) and the
-[inference guide](../inference/README.md); update this note when either
-changes a verdict rule.
+trusts without checking, and where it is known to be incomplete. Tests pin
+the behavior; update this note when a change alters a verdict rule.
 
 ## What a pass claims
 
@@ -66,7 +64,7 @@ One known bug misses races:
   site as repeating, so the loop-aware fallback never runs. A race between
   two iterations of a loop with a barrier is reported `drf_full: drf`; the
   ordinary route reports it. See the
-  [DRF guide](../drf/README.md#known-soundness-bug-loops-on-the-subgroup-route).
+  [formalization note](subgroup-map-formalization.md) for the mechanism.
 
 The other gaps cause false alarms or explicit errors, not missed races; a
 missed race is a bug.

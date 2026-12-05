@@ -110,8 +110,7 @@ Protocols.Kernel
   -> Z3
 ```
 
-`drf/README.md` maps the main modules, but it is not a complete stage list; it
-has no row for `delinearize.ml`. The important semantic boundary is
+The important semantic boundary is
 `Flatacc -> Symbexp`. After phase splitting and location splitting, each
 ordinary proof obligation is a two-thread formula over one array in one
 workgroup phase.

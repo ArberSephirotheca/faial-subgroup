@@ -71,9 +71,7 @@ facts, unsupported forms, and solver failures remain explicit in the report.
 
 [The trust base](documentation/trust-base.md) states what a verdict claims,
 what it trusts without checking, and its known gaps, including a known
-soundness bug for loops on the subgroup route. The
-[DRF](drf/README.md) and [inference](inference/README.md) notes keep the
-soundness boundaries that the tests do not show.
+soundness bug for loops on the subgroup route.
 
 # Build from source
 
