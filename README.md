@@ -60,7 +60,8 @@ facts, unsupported forms, and solver failures remain explicit in the report.
 
 See [the DRF maintainer guide](drf/README.md) for the implementation map, tests,
 and current limitations, and [the inference guide](inference/README.md) for
-source extraction.
+source extraction. [The trust base](documentation/trust-base.md) states what a
+verdict claims, what it trusts without checking, and its known gaps.
 
 # Build from source
 
