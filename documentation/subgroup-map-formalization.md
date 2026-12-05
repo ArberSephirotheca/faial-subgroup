@@ -5,7 +5,7 @@
 The note compares the supplied FaialAA paper with the current local Faial
 implementation and then states the subgroup/matrix extension in the same style
 as Memory Access Protocols. The supplied PDF is
-`/Users/zheyuan/GPU-DRF/3689797.pdf`, which presents the FaialAA analysis and
+Liew, Cogumbreiro, and Lange, OOPSLA 2024 (doi:10.1145/3689797), which presents the FaialAA analysis and
 restates the MAP formalization used by Faial. Paper claims below cite the PDF
 page and section. Implementation claims point to local OCaml modules.
 
@@ -109,7 +109,7 @@ Protocols.Kernel
   -> Z3
 ```
 
-`faial/drf/README.md` documents the stages. The important semantic boundary is
+`drf/README.md` documents the stages. The important semantic boundary is
 `Flatacc -> Symbexp`. After phase splitting and location splitting, each
 ordinary proof obligation is a two-thread formula over one array in one
 workgroup phase.

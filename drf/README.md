@@ -8,7 +8,7 @@ analysis orchestration live in `bin/app.ml`.
 
 | Module | Responsibility |
 | --- | --- |
-| `lib/wellformed.ml`, `lib/phasealign.ml` | Classify control flow and align barrier-containing loops. |
+| `lib/wellformed.ml`, `lib/aligned.ml` | Classify control flow and align barrier-containing loops. |
 | `lib/phasesplit.ml`, `lib/locsplit.ml`, `lib/flatacc.ml` | Split ordinary protocols into phases, arrays, and conditional accesses. |
 | `lib/symbexp.ml` | Encode ordinary two-thread memory obligations. |
 | `lib/memory_event.ml` | Adapt subgroup source events and construct per-site memory obligations. |
@@ -144,7 +144,7 @@ The full suite also runs CUDA examples and requires a working `cu-to-json` on
 translator is unavailable.
 
 The launch-manifest integration suite requires an external archive containing
-`agent_results/rewrite/cuda_launch_manifest.json` and its referenced evidence
+agent_results/rewrite/cuda_launch_manifest.json and its referenced evidence
 files. It is explicit rather than part of the self-contained default tests:
 
 ```bash
