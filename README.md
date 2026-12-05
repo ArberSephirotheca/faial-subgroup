@@ -58,8 +58,7 @@ opam exec --switch=. -- dune exec drf/bin/main.exe -- \
 ```
 
 Use `--cu-to-json=/path/to/cu-to-json` to select the CUDA translator explicitly.
-The example contains a repeated warp barrier and exercises the loop-protocol
-fallback.
+The example has two block barriers and a warp reduction inside a loop.
 
 Without `--subgroup-size`, the CLI uses upstream lowering. With the option,
 kernels that contain supported subgroup operations use the extension; ordinary
@@ -70,10 +69,9 @@ The subgroup report separates `mem_drf`, `subgroup_uniformity`, and
 `drf_full`. The full verdict passes only when both checks pass. Source launch
 facts, unsupported forms, and solver failures remain explicit in the report.
 
-See [the DRF maintainer guide](drf/README.md) for the implementation map, tests,
-and current limitations, and [the inference guide](inference/README.md) for
-source extraction. [The trust base](documentation/trust-base.md) states what a
-verdict claims, what it trusts without checking, and its known gaps.
+[The trust base](documentation/trust-base.md) states what a verdict claims,
+what it trusts without checking, and its known gaps, including a known
+soundness bug for loops on the subgroup route.
 
 # Build from source
 

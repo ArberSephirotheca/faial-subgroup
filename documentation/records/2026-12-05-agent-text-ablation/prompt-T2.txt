@@ -1,0 +1,21 @@
+You are working in a checkout of faial-subgroup, a static data-race checker for CUDA kernels written in OCaml and built with dune. `dune` and `cu-to-json` are on PATH. Work only inside this directory. Do not use the network and do not push.
+
+Bug report about the subgroup analysis (run with `--subgroup-size=32`): in a subgroup kernel, a pointer to a struct element such as `Block *p = blocks + row;` loses the element offset when a field is accessed through it. Expected behavior:
+- `p->qs[lane]` is an access to the array `blocks.qs` at index `[row, lane]`, and `p->d` is an access to `blocks.d` at index `[row]`.
+- An alias `Block *q = p;` denotes the same locations.
+- If a variable that the pointer depends on is assigned after the pointer is formed (for example `row = 0;` after `p = blocks + row`), every access through the pointer is rejected as unsupported instead of being analyzed.
+
+Reproducer, run with `--subgroup-size=32 --block-dim=32`. Expected: data-race free (exit 0). faial-drf reports a race.
+```
+struct Block { int d; int qs[32]; };
+__global__ void k(Block *blocks) {
+  int lane = threadIdx.x;
+  Block *p = blocks + lane;
+  p->qs[0] = lane;
+  __syncwarp();
+}
+```
+
+To reproduce: `dune build` and then `./_build/default/drf/bin/main.exe --subgroup-size=32 --block-dim=32 FILE`.
+
+Fix the root cause, add regression tests, and make sure that the existing tests still pass. Leave your changes in the working tree.

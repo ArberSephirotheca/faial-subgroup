@@ -1,10 +1,8 @@
 # Trust Base
 
 This note states what a `faial-drf` verdict in this fork claims, what it
-trusts without checking, and where it is known to be incomplete. The
-details live in the [DRF guide](../drf/README.md) and the
-[inference guide](../inference/README.md); update this note when either
-changes a verdict rule.
+trusts without checking, and where it is known to be incomplete. Tests pin
+the behavior; update this note when a change alters a verdict rule.
 
 ## What a pass claims
 
@@ -47,7 +45,10 @@ turn a racy kernel into a pass.
   explicitly, not become empty helper bodies, and ordinary routing must
   keep every reachable device helper.
 - **User-supplied facts.** `--block-dim`, `--grid-dim`, `--assume`,
-  `--assume-launch`, and `--launch-contract` rows constrain both analyses.
+  `--assume-launch`, and `--launch-contract` rows constrain the ordinary
+  analysis. The subgroup analysis takes `--block-dim`, `--assume`,
+  `--assume-launch`, and a row's block dimensions only; `--grid-dim` and a
+  row's other facts reach it only through the loop fallback.
   `--check-pre-sat` detects inconsistent facts, not wrong ones.
 - **The subgroup mapping.** The subgroup width comes from `--subgroup-size`
   with an x-contiguous CUDA thread mapping. It is never inferred from a
@@ -57,12 +58,17 @@ turn a racy kernel into a pass.
 
 ## Known incompleteness
 
-Each item below can cause false alarms or explicit errors. None of them
-is meant to hide a race; a missed race is a bug.
+One known bug misses races:
 
-- Repeated warp barriers use a loop-aware fallback that keeps block-barrier
-  alignment but not aligned warp-barrier ordering, so it can raise extra
-  alarms.
+- **Loops on the subgroup route (soundness bug).** Extraction never marks a
+  site as repeating, so the loop-aware fallback never runs. A race between
+  two iterations of a loop with a barrier is reported `drf_full: drf`; the
+  ordinary route reports it. See the
+  [formalization note](subgroup-map-formalization.md) for the mechanism.
+
+The other gaps cause false alarms or explicit errors, not missed races; a
+missed race is a bug.
+
 - WMMA load/store footprints are recorded, but the memory check covers only
   ordinary source effects. Matrix-tile memory is not verified.
 - The participation check covers full-warp use only. Unresolved control

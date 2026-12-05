@@ -494,7 +494,7 @@ let main =
       & info [ "rules" ]
           ~doc:
             "Load additional idiom rewrite rules from FILE (one rule per line, \
-             [pattern => replacement ; assumptions] with $-prefixed holes). \
+             [pattern => replacement ; assumptions] with \\$-prefixed holes). \
              Appended to the built-in rules.")
   and+ infer_cond_bound =
     Arg.(
