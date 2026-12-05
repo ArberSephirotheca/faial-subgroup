@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and self-contained tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      OPAMYES: "1"
+      OPAMCONFIRMLEVEL: unsafe-yes
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends opam libgmp-dev pkg-config
+
+      # opam builds z3 from source, which takes most of a cold run, so the
+      # whole opam root is cached on the lock file.
+      - name: Restore opam root
+        id: opam-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.opam
+          key: opam-${{ runner.os }}-${{ hashFiles('faial.opam.locked') }}
+
+      - name: Install OCaml dependencies
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        run: |
+          opam init --bare --disable-sandboxing
+          opam switch create default ocaml-base-compiler.5.3.0
+          opam install . --deps-only --locked --with-test
+          opam clean --all-switches --download-cache --switch-cleanup --logs
+
+      # Save before the build so that a failing test keeps the cache.
+      - name: Save opam root
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.opam
+          key: ${{ steps.opam-cache.outputs.cache-primary-key }}
+
+      - name: Build
+        run: opam exec -- dune build @all
+
+      # The CUDA example tests need cu-to-json on PATH, and the
+      # launch-manifest suite needs the external evaluation archive, so
+      # neither runs here.
+      - name: Test
+        run: opam exec -- dune runtest drf/test inference/test protocols/test
+
+      # The build regenerates faial.opam from dune-project.
+      - name: Check that the build left the tree clean
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
