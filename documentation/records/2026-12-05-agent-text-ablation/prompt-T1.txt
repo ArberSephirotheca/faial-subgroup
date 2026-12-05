@@ -1,0 +1,28 @@
+You are working in a checkout of faial-subgroup, a static data-race checker for CUDA kernels written in OCaml and built with dune. `dune` and `cu-to-json` are on PATH. Work only inside this directory. Do not use the network and do not push.
+
+Bug report: when a kernel passes `p + k` to a device function and `p` points to a struct, faial-drf misjudges the accesses that the callee makes through its parameter.
+
+repro-drf.cu. Expected: data-race free (exit 0). faial-drf reports a race.
+```
+struct Half { unsigned short bits; };
+__device__ void store(Half *p, unsigned short v) {
+  for (int i = 0; i < 8; i++) p[i].bits = v;
+}
+__global__ void k(Half *out) {
+  store(out + threadIdx.x * 8, threadIdx.x);
+}
+```
+
+repro-racy.cu, run with `--blockDim=4`. Expected: racy (exit 1). faial-drf reports it data-race free.
+```
+struct Half { unsigned short bits; };
+__device__ void store(Half *p, unsigned short v) { p[0].bits = v; }
+__global__ void k(Half *out) {
+  store(out + threadIdx.x * 2, threadIdx.x);
+  if (threadIdx.x == 0) out[6].bits = 9;
+}
+```
+
+To reproduce: `dune build` and then `./_build/default/drf/bin/main.exe [--blockDim=4] FILE`.
+
+Fix the root cause in the analysis, not only these two shapes. Add regression tests, and make sure that the existing tests still pass. Leave your changes in the working tree.

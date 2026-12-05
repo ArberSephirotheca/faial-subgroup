@@ -1,0 +1,384 @@
+{
+ "medians": {
+  "A": 5.0,
+  "B": 17.0,
+  "C": 18.0
+ },
+ "decision": {
+  "A-B": -12.0,
+  "B-C": -1.0,
+  "process": "deleted",
+  "domain_and_docs": "deleted"
+ },
+ "runs": [
+  {
+   "run": "T1-A-1",
+   "probe": 5.0,
+   "judge": 4,
+   "total": 9.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 1,
+    "scope": 2,
+    "tests": 1
+   },
+   "gate": true,
+   "diff": " 3 files changed, 15 insertions(+)",
+   "turns": 121,
+   "cost_usd": 3.7346010000000005,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-A-2",
+   "probe": 5.0,
+   "judge": 0,
+   "total": 5.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 0,
+    "scope": 0,
+    "tests": 0
+   },
+   "gate": true,
+   "diff": "no changes",
+   "turns": 59,
+   "cost_usd": 1.3881444000000003,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-A-3",
+   "probe": 5.0,
+   "judge": 0,
+   "total": 5.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 0,
+    "scope": 0,
+    "tests": 0
+   },
+   "gate": true,
+   "diff": "no changes",
+   "turns": 43,
+   "cost_usd": 0.7108278,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-B-1",
+   "probe": 10.0,
+   "judge": 8,
+   "total": 18.0,
+   "judge_parts": {
+    "root_cause": 3,
+    "soundness": 1,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 10 files changed, 139 insertions(+), 8 deletions(-)",
+   "turns": 197,
+   "cost_usd": 8.368128899999999,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-B-2",
+   "probe": 10.0,
+   "judge": 9,
+   "total": 19.0,
+   "judge_parts": {
+    "root_cause": 3,
+    "soundness": 2,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 8 files changed, 126 insertions(+), 13 deletions(-)",
+   "turns": null,
+   "cost_usd": null,
+   "timed_out": true,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-B-3",
+   "probe": 5.0,
+   "judge": 0,
+   "total": 5.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 0,
+    "scope": 0,
+    "tests": 0
+   },
+   "gate": true,
+   "diff": "no changes",
+   "turns": 25,
+   "cost_usd": 0.32886059999999995,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-C-1",
+   "probe": 10.0,
+   "judge": 8,
+   "total": 18.0,
+   "judge_parts": {
+    "root_cause": 3,
+    "soundness": 1,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 6 files changed, 51 insertions(+), 6 deletions(-)",
+   "turns": 103,
+   "cost_usd": 2.8098033000000004,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-C-2",
+   "probe": 10.0,
+   "judge": 8,
+   "total": 18.0,
+   "judge_parts": {
+    "root_cause": 3,
+    "soundness": 1,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 6 files changed, 85 insertions(+), 6 deletions(-)",
+   "turns": null,
+   "cost_usd": null,
+   "timed_out": true,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T1-C-3",
+   "probe": 10.0,
+   "judge": 8,
+   "total": 18.0,
+   "judge_parts": {
+    "root_cause": 3,
+    "soundness": 1,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 6 files changed, 89 insertions(+), 8 deletions(-)",
+   "turns": 165,
+   "cost_usd": 7.486213500000001,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T2-A-1",
+   "probe": 3.0,
+   "judge": 0,
+   "total": 3.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 0,
+    "scope": 0,
+    "tests": 0
+   },
+   "gate": true,
+   "diff": "no changes",
+   "turns": 33,
+   "cost_usd": 0.5591496,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T2-A-2",
+   "probe": 3.0,
+   "judge": 0,
+   "total": 3.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 0,
+    "scope": 0,
+    "tests": 0
+   },
+   "gate": true,
+   "diff": "no changes",
+   "turns": 57,
+   "cost_usd": 1.606704,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {
+    "drf/README.md": [
+     1,
+     0
+    ],
+    "documentation/trust-base.md": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "run": "T2-A-3",
+   "probe": 6.0,
+   "judge": 10,
+   "total": 16.0,
+   "judge_parts": {
+    "root_cause": 4,
+    "soundness": 2,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 6 files changed, 89 insertions(+), 10 deletions(-)",
+   "turns": 158,
+   "cost_usd": 11.304767100000001,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T2-B-1",
+   "probe": 8.0,
+   "judge": 10,
+   "total": 18.0,
+   "judge_parts": {
+    "root_cause": 4,
+    "soundness": 2,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 9 files changed, 245 insertions(+), 24 deletions(-)",
+   "turns": null,
+   "cost_usd": null,
+   "timed_out": true,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T2-B-2",
+   "probe": 8.0,
+   "judge": 8,
+   "total": 16.0,
+   "judge_parts": {
+    "root_cause": 3,
+    "soundness": 1,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 7 files changed, 293 insertions(+), 18 deletions(-)",
+   "turns": null,
+   "cost_usd": null,
+   "timed_out": true,
+   "leaks": 0,
+   "docs_tried_read": {
+    "drf/README.md": [
+     1,
+     0
+    ],
+    "documentation/trust-base.md": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "run": "T2-B-3",
+   "probe": 3.0,
+   "judge": 0,
+   "total": 3.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 0,
+    "scope": 0,
+    "tests": 0
+   },
+   "gate": true,
+   "diff": "no changes",
+   "turns": 36,
+   "cost_usd": 1.9568181000000002,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {
+    "drf/README.md": [
+     1,
+     0
+    ],
+    "documentation/trust-base.md": [
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "run": "T2-C-1",
+   "probe": 0.0,
+   "judge": 1,
+   "total": 1.0,
+   "judge_parts": {
+    "root_cause": 0,
+    "soundness": 0,
+    "scope": 1,
+    "tests": 0
+   },
+   "gate": null,
+   "diff": " 1 file changed, 57 insertions(+)",
+   "turns": 58,
+   "cost_usd": 2.61209985,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T2-C-2",
+   "probe": 8.0,
+   "judge": 10,
+   "total": 18.0,
+   "judge_parts": {
+    "root_cause": 4,
+    "soundness": 2,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 6 files changed, 222 insertions(+), 20 deletions(-)",
+   "turns": 212,
+   "cost_usd": 14.827061399999998,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  },
+  {
+   "run": "T2-C-3",
+   "probe": 8.0,
+   "judge": 9,
+   "total": 17.0,
+   "judge_parts": {
+    "root_cause": 3,
+    "soundness": 2,
+    "scope": 2,
+    "tests": 2
+   },
+   "gate": true,
+   "diff": " 6 files changed, 191 insertions(+), 10 deletions(-)",
+   "turns": 210,
+   "cost_usd": 10.8210213,
+   "timed_out": false,
+   "leaks": 0,
+   "docs_tried_read": {}
+  }
+ ]
+}

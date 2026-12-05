@@ -5,7 +5,7 @@ Usage:
   python3 scripts/lint_repo.py commits RANGE
   python3 scripts/lint_repo.py test-count LOG
 
-static      environment reads and the paths that the docs cite.
+static      environment reads, the size of AGENTS.md, and the paths that the docs cite.
 commits     first-parent, non-merge commit titles in RANGE use "area: summary",
             and no commit in RANGE edits a dated record.
 test-count  the "N tests run" lines in LOG add up to at least .github/test-count.
@@ -32,14 +32,18 @@ ENV_READS = {
 DOCS = [
     "AGENTS.md",
     "README.md",
-    "drf/README.md",
-    "inference/README.md",
     "documentation/trust-base.md",
     "documentation/subgroup-map-formalization.md",
     "documentation/protocol-json.md",
 ]
 
+# The 2026-12-05 ablation (documentation/records/2026-12-05-agent-text-ablation)
+# found that agent instructions beyond the build pointer did not help and,
+# under friction, hurt.  Grow a check, not AGENTS.md.
+AGENTS_MAX_BYTES = 400
+
 # Records of one point in time: they are not edited to follow the code.
+DATED_PREFIX = "documentation/records/"
 DATED = {
     "documentation/upstream-parity-recovery.md",
     "documentation/upstream-port-verification.md",
@@ -70,6 +74,14 @@ def cited_paths(text):
         yield m.group(1).strip()
     for m in re.finditer(r"\]\(([^)\s#]+)(#[^)]*)?\)", text):
         yield m.group(1).strip()
+
+
+def check_agents_size():
+    size = os.path.getsize(os.path.join(ROOT, "AGENTS.md"))
+    if size > AGENTS_MAX_BYTES:
+        return [f"AGENTS.md is {size} bytes (limit {AGENTS_MAX_BYTES}); "
+                "turn the new rule into a test or lint instead"]
+    return []
 
 
 def check_doc_paths():
@@ -106,13 +118,17 @@ def check_commits(rng):
         sha, _, subject = line.partition(" ")
         if not TITLE.match(subject):
             errors.append(f"{sha}: title {subject!r} is not 'area: summary'")
-    for line in git("log", "--first-parent", "--no-merges", "--format=%h", "--name-only", rng).split("\n\n"):
-        parts = line.split()
-        if not parts:
+    sha = None
+    for line in git("log", "--first-parent", "--no-merges", "--format=@%h", "--name-status", rng).splitlines():
+        if line.startswith("@"):
+            sha = line[1:]
             continue
-        for path in parts[1:]:
-            if path in DATED:
-                errors.append(f"{parts[0]}: edits the dated record {path}")
+        fields = line.split("\t")
+        if len(fields) < 2 or fields[0].startswith("A"):
+            continue
+        path = fields[-1]
+        if path in DATED or path.startswith(DATED_PREFIX):
+            errors.append(f"{sha}: edits the dated record {path}")
     return errors
 
 
@@ -129,7 +145,7 @@ def check_test_count(log):
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "static"
     if mode == "static":
-        errors = check_env_reads() + check_doc_paths()
+        errors = check_env_reads() + check_agents_size() + check_doc_paths()
     elif mode == "commits":
         errors = check_commits(sys.argv[2])
     elif mode == "test-count":
