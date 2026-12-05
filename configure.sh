@@ -60,9 +60,9 @@ fi
 
 # Install dependencies using lock file for reproducibility
 echo "Installing dependencies from faial.opam.locked..."
-CMD="opam install . --locked --deps-only$OPAM_ARGS"
+CMD="opam install . --locked --deps-only --with-test$OPAM_ARGS"
 echo "$ $CMD"
-opam install . --locked --deps-only $OPAM_ARGS
+opam install . --locked --deps-only --with-test $OPAM_ARGS
 
 echo "✅ Setup complete!"
 if [ "$CREATE_SWITCH" = true ]; then
