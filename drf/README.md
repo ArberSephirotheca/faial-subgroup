@@ -111,13 +111,6 @@ incompatible dimensions, and missing required facts are rejected. Profile
 bounds alone are not accepted as exact launch preconditions. The authoritative
 row set is in the generator and its tests rather than a duplicated README list.
 
-`lib/symbolic_launch_evidence.ml` contains optional evaluation export hooks:
-`FAIAL_S438_SYMBOLIC_OBLIGATION_OUT`, `FAIAL_S439_SYMBOLIC_PROOF_OUT`,
-`FAIAL_S488_UNGUARDED_SYMBOLIC_PROOF_OUT`,
-`FAIAL_S489_ALL_FAMILY_FRONTIER_OUT`, and
-`FAIAL_S491_BLOCKER_RETIREMENT_OUT`. These retain compatibility with the
-external evaluation archive and are not needed for normal analysis.
-
 ## Current boundaries to review
 
 - WMMA load/store footprints remain in the source representation, but the
