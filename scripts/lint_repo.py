@@ -35,6 +35,7 @@ DOCS = [
     "documentation/trust-base.md",
     "documentation/subgroup-map-formalization.md",
     "documentation/protocol-json.md",
+    "documentation/executorch.md",
 ]
 
 # The 2026-12-05 ablation (documentation/records/2026-12-05-agent-text-ablation)

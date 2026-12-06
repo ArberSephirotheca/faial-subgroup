@@ -75,6 +75,8 @@ opam exec --switch=. -- dune exec drf/bin/main.exe -- examples/glsl/drf-saxpy.co
 A fixed `local_size` is the launch's block size; a size given by
 specialization constants takes the launch facts (`--block-dim`, its default,
 or `--all-dims`). `-D` and `-I` reach the GLSL preprocessor.
+[Checking ExecuTorch's Vulkan shaders](documentation/executorch.md) reproduces
+two bugs found there and checks all of its compute shaders.
 
 Without `--subgroup-size`, the CLI uses upstream lowering. With the option,
 kernels that contain supported subgroup operations use the extension; ordinary
