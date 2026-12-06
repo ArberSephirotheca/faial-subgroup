@@ -114,8 +114,40 @@ jobs:
           path: ~/c-to-json
           key: ${{ steps.c2j-cache.outputs.cache-primary-key }}
 
+      # The GLSL exporter links the pinned third_party/glslang.
+      - name: Find the pinned GLSL exporter
+        id: glsl
+        run: echo "sha=$(git rev-parse HEAD:third_party/glslang)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the GLSL exporter
+        id: glsl-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/glsl-to-json
+          key: glsl-${{ runner.os }}-${{ steps.glsl.outputs.sha }}-${{ hashFiles('glsl-to-json/**') }}
+
+      - name: Build the GLSL exporter
+        if: steps.glsl-cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S glsl-to-json -B "$RUNNER_TEMP/glsl-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/glsl-build" -j 4
+          cmake --install "$RUNNER_TEMP/glsl-build" --prefix "$HOME/glsl-to-json"
+
+      - name: Save the GLSL exporter
+        if: steps.glsl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/glsl-to-json
+          key: ${{ steps.glsl-cache.outputs.cache-primary-key }}
+
       - name: Full test suite
-        run: PATH="$HOME/c-to-json/bin:$PATH" opam exec -- dune runtest
+        run: |
+          PATH="$HOME/c-to-json/bin:$HOME/glsl-to-json/bin:$PATH" opam exec -- dune runtest 2>&1 | tee "$RUNNER_TEMP/full.log"
+          test "${PIPESTATUS[0]}" -eq 0
+
+      # The GLSL examples skip themselves without glsl-to-json; they must run here.
+      - name: Check that the GLSL examples ran
+        run: grep -q 'faial-drf drf-saxpy.comp ✔' "$RUNNER_TEMP/full.log"
 
       # The build regenerates faial.opam from dune-project.
       - name: Check that the build left the tree clean

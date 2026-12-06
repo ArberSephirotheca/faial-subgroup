@@ -1,5 +1,6 @@
 /.vscode
 /_build
+/glsl-to-json/build
 *.cmi
 *.cmo
 /c-ast

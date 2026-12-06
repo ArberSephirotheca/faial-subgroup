@@ -1,0 +1,10 @@
+#version 450
+// A helper writes the slot it is given; each invocation gives its own.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Data { uint x[]; };
+void put(uint i, uint v) { x[i] = v; }
+uint twice(uint v) { return 2u * v; }
+void main() {
+  uint g = gl_GlobalInvocationID.x;
+  put(g, twice(g));
+}

@@ -146,6 +146,38 @@ module Make (L : Logger.Logger) = struct
     imp_of_json ~block_dim ~grid_dim ~ignore_asserts ~assume_launch ~exit_status
       ~opaque_calls (Gv_parser.make ()) j
 
+  (* The WGSL and GLSL front ends both produce a W_lang program. An entry
+     point's workgroup size is the launch's block size unless the user gave
+     --block-dim or the size is not fixed by the shader. *)
+  let w_program_to_imp ?(fixed_workgroup_size = true) ~block_dim ~grid_dim
+      ~ignore_asserts (p : W_lang.Program.t) : imp_kernel t =
+    let options : Gv_parser.t = Gv_parser.make () in
+    let entry_sizes =
+      List.filter_map
+        (function W_lang.ProgramEntry.EntryPoint e -> Some e.workgroup_size | _ -> None)
+        p
+    in
+    let options =
+      {
+        options with
+        block_dim =
+          (match (block_dim, entry_sizes) with
+          | Some b, _ -> b
+          | None, [ size ] when fixed_workgroup_size -> size
+          | None, _ -> options.block_dim);
+        grid_dim =
+          (match grid_dim with Some g -> g | None -> options.grid_dim);
+      }
+    in
+    let kernels =
+      Phase_timer.measure "inference/w-to-imp" (fun () -> W_to_imp.translate p)
+    in
+    let kernels =
+      if ignore_asserts then List.map Imp.Kernel.remove_global_asserts kernels
+      else kernels
+    in
+    { options; kernels; rejected = [] }
+
   let wgsl_to_imp ?(block_dim = None) ?(grid_dim = None) ?(exit_status = 2)
       ?(wgsl_to_json = "wgsl-to-json") ?(ignore_asserts = false)
       (fname : string) : imp_kernel t =
@@ -155,34 +187,54 @@ module Make (L : Logger.Logger) = struct
             ~on_error:(fun _ -> exit exit_status)
             ~exe:wgsl_to_json fname)
     in
-    let options : Gv_parser.t = Gv_parser.make () in
-    (* Override block_dim/grid_dim if they user provided *)
-    let options =
-      {
-        options with
-        block_dim =
-          (match block_dim with Some b -> b | None -> options.block_dim);
-        grid_dim =
-          (match grid_dim with Some g -> g | None -> options.grid_dim);
-      }
-    in
     match
       Phase_timer.measure "inference/w-lang" (fun () -> W_lang.Program.parse j)
     with
-    | Ok p ->
-        let kernels =
-          Phase_timer.measure "inference/w-to-imp" (fun () ->
-              W_to_imp.translate p)
-        in
-        let kernels =
-          if ignore_asserts then
-            List.map Imp.Kernel.remove_global_asserts kernels
-          else kernels
-        in
-        { options; kernels; rejected = [] }
+    | Ok p -> w_program_to_imp ~block_dim ~grid_dim ~ignore_asserts p
     | Error e ->
         Rjson.print_error e;
         exit exit_status
+
+  let glsl_to_imp ?(block_dim = None) ?(grid_dim = None) ?(exit_status = 2)
+      ?(glsl_to_json = "glsl-to-json") ?(ignore_asserts = false) ?(macros = [])
+      ?(includes = []) (fname : string) : imp_kernel t =
+    let j =
+      Phase_timer.measure "inference/glsl-to-json" (fun () ->
+          Glsl_to_json.glsl_to_json
+            ~on_error:(fun _ -> exit exit_status)
+            ~exe:glsl_to_json ~macros ~includes fname)
+    in
+    let unit_and_program =
+      Phase_timer.measure "inference/g-lang" (fun () ->
+          Result.bind (G_lang.parse j) (fun u ->
+              Result.map (fun p -> (u, p)) (G_to_w.translate u)))
+    in
+    match unit_and_program with
+    | Ok (u, p) ->
+        (* A workgroup size given by specialization constants is chosen at
+           pipeline creation, so the entry point fixes no block size; the
+           launch facts (--block-dim, its default, or --all-dims) apply. *)
+        let spec_sized = List.exists Option.is_some u.local_size_spec_id in
+        let parsed =
+          w_program_to_imp ~fixed_workgroup_size:(not spec_sized) ~block_dim
+            ~grid_dim ~ignore_asserts p
+        in
+        if spec_sized then
+          let kernels =
+            List.map
+              (fun (k : Imp.Kernel.t) ->
+                if Imp.Kernel.is_global k then { k with block_dim = None } else k)
+              parsed.kernels
+          in
+          { parsed with kernels }
+        else parsed
+    | Error e ->
+        prerr_endline ("glsl: " ^ e);
+        exit exit_status
+
+  let is_glsl (fname : string) : bool =
+    String.ends_with ~suffix:".comp" fname
+    || String.ends_with ~suffix:".glsl" fname
 
   let to_imp ?(abort_on_parsing_failure = true) ?(block_dim = None)
       ?(grid_dim = None) ?(includes = []) ?(macros = []) ?(exit_status = 2)
@@ -202,6 +254,10 @@ module Make (L : Logger.Logger) = struct
       single_file "WGSL";
       wgsl_to_imp ~block_dim ~grid_dim ~exit_status ~wgsl_to_json
         ~ignore_asserts fname)
+    else if is_glsl fname then (
+      single_file "GLSL";
+      glsl_to_imp ~block_dim ~grid_dim ~exit_status ~ignore_asserts ~macros
+        ~includes fname)
     else if String.ends_with ~suffix:".cjson" fname then (
       single_file "cached cu-to-json output";
       cjson_to_imp ~block_dim ~grid_dim ~exit_status ~ignore_asserts

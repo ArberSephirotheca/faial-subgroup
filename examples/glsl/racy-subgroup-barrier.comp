@@ -1,0 +1,13 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+// subgroupBarrier orders the invocations of one subgroup only, and Vulkan
+// does not fix which invocations form a subgroup.
+layout(local_size_x = 64) in;
+shared uint s[64];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint t = gl_LocalInvocationID.x;
+  s[t] = t;
+  subgroupBarrier();
+  data[gl_GlobalInvocationID.x] = s[(t + 1u) % 64u];
+}

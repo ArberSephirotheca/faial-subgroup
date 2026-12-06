@@ -60,6 +60,22 @@ opam exec --switch=. -- dune exec drf/bin/main.exe -- \
 Use `--cu-to-json=/path/to/cu-to-json` to select the CUDA translator explicitly.
 The example has two block barriers and a warp reduction inside a loop.
 
+GLSL compute shaders (`.comp` or `.glsl`) go through `glsl-to-json`, which
+prints the typed AST of the pinned glslang in `third_party/glslang`. It needs
+CMake and Python 3:
+
+```bash
+git submodule update --init third_party/glslang
+cmake -S glsl-to-json -B glsl-to-json/build -DCMAKE_BUILD_TYPE=Release
+cmake --build glsl-to-json/build
+export PATH="$PWD/glsl-to-json/build:$PATH"
+opam exec --switch=. -- dune exec drf/bin/main.exe -- examples/glsl/drf-saxpy.comp
+```
+
+A fixed `local_size` is the launch's block size; a size given by
+specialization constants takes the launch facts (`--block-dim`, its default,
+or `--all-dims`). `-D` and `-I` reach the GLSL preprocessor.
+
 Without `--subgroup-size`, the CLI uses upstream lowering. With the option,
 kernels that contain supported subgroup operations use the extension; ordinary
 kernels still use the original full-program pipeline, including device helpers.

@@ -1,0 +1,8 @@
+#version 450
+// The workgroup size is a specialization constant, chosen when the pipeline
+// is created; with more than 32 invocations, tid and tid + 32 share a slot.
+layout(local_size_x_id = 0) in;
+shared float s[32];
+void main() {
+  s[gl_LocalInvocationID.x % 32u] = 1.0;
+}

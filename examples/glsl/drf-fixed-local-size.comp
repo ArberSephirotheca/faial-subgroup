@@ -1,0 +1,7 @@
+#version 450
+// With exactly 32 invocations, tid % 32 is a distinct slot for each.
+layout(local_size_x = 32) in;
+shared float s[32];
+void main() {
+  s[gl_LocalInvocationID.x % 32u] = 1.0;
+}

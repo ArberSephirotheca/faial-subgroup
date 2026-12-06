@@ -1,0 +1,132 @@
+open Stage0
+
+(* -------- Define the actual tests: ------------- *)
+
+(* GLSL compute shaders go through glsl-to-json, G_to_w, and the WGSL
+   pipeline. Exit code 2 marks a shader rejected explicitly. *)
+let tests =
+  [
+    ("drf-saxpy.comp", [], 0);
+    ("racy-saxpy.comp", [], 1);
+    ("drf-shared-barrier.comp", [], 0);
+    ("racy-shared-no-barrier.comp", [], 1);
+    (* A fixed local_size is the launch size; --block-dim overrides it. *)
+    ("drf-fixed-local-size.comp", [], 0);
+    ("drf-fixed-local-size.comp", [ "--block-dim=64" ], 1);
+    (* A size from specialization constants is not fixed by the shader:
+       the launch facts apply (1024 threads by default). *)
+    ("racy-spec-local-size.comp", [], 1);
+    ("racy-spec-local-size.comp", [ "--block-dim=32" ], 0);
+    ("racy-spec-local-size.comp", [ "--all-dims" ], 1);
+    (* Scalar buffer members and scalar shared variables are memory. *)
+    ("racy-buffer-scalar-member.comp", [], 1);
+    ("racy-shared-scalar.comp", [], 1);
+    ("drf-atomic-counter.comp", [], 0);
+    ("drf-loop-barrier.comp", [], 0);
+    ("racy-loop-missing-barrier.comp", [], 1);
+    ("drf-function-call.comp", [], 0);
+    ("racy-function-call.comp", [], 1);
+    (* A switch becomes a chain of ifs, with fall-through. *)
+    ("drf-switch.comp", [], 0);
+    ("racy-switch-fallthrough.comp", [], 1);
+    ("drf-local-invocation-index.comp", [], 0);
+    ("racy-local-invocation-id-x.comp", [], 1);
+    (* A do-while body runs before the first test. *)
+    ("racy-do-while-first-iteration.comp", [], 1);
+    (* A subgroup barrier orders nothing until the subgroup route covers
+       GLSL. *)
+    ("racy-subgroup-barrier.comp", [], 1);
+    (* Image accesses are not modeled, so the shader is rejected. *)
+    ("unsupported-image.comp", [], 2);
+  ]
+
+let unsupported : Fpath.t list = [] |> List.map (fun x -> Fpath.(v "." / x))
+
+(* ---- Testing-specific code ----- *)
+
+let faial_drf_path : Fpath.t = Files.from_string "../../drf/bin/main.exe"
+
+let faial_drf ?(args = []) (fname : Fpath.t) : Subprocess.t =
+  Subprocess.make
+    (Fpath.to_string faial_drf_path)
+    (args @ [ fname |> Fpath.to_string ])
+
+let used_files : Fpath.Set.t =
+  tests
+  (* get just the filenames as paths *)
+  |> List.map (fun (x, _, _) -> Fpath.(v "." / x))
+  (* convert to a set *)
+  |> Fpath.Set.of_list
+
+let missed_files (dir : Fpath.t) : Fpath.Set.t =
+  let all_cu_files : Fpath.Set.t =
+    dir |> Files.read_dir
+    |> List.filter (Fpath.has_ext ".comp")
+    |> Fpath.Set.of_list
+  in
+  let unsupported = Fpath.Set.of_list unsupported in
+  Fpath.Set.diff (Fpath.Set.diff all_cu_files used_files) unsupported
+
+let check_glsl_to_json () : unit =
+  match
+    Subprocess.make "glsl-to-json" [ "--version" ] |> Subprocess.check_output
+  with
+  | Some ver -> print_endline ("Found: " ^ ver)
+  | None ->
+      print_endline "GLSL-TO-JSON NOT FOUND! Skipping tests related to GLSL.";
+      exit 0
+
+let () =
+  let open Fpath in
+  check_glsl_to_json ();
+  let jobs = Parallel.test_jobs () in
+  print_endline "Checking examples for DRF:";
+  print_endline (Parallel.test_jobs_banner ());
+  Stdlib.flush_all ();
+  tests
+  |> Parallel.map ~jobs (fun (filename, args, _) ->
+         Phase_timer.time_it (fun () ->
+             faial_drf ~args (v filename) |> Subprocess.run_split))
+  |> List.combine tests
+  |> List.iter (fun ( (filename, args, expected_status),
+                      (elapsed, (given : Subprocess.Completed2.t)) ) ->
+      let str_args = if args = [] then "" else String.concat " " args ^ " " in
+      let bullet =
+        match expected_status with
+        | 0 -> "DRF:   "
+        | 1 -> "RACY:  "
+        | 2 -> "PARSE: "
+        | _ -> "?:     "
+      in
+      print_string (bullet ^ "faial-drf " ^ str_args ^ filename);
+      (if given.status = Unix.WEXITED expected_status then
+         Printf.printf " ✔ %.2fs\n" elapsed
+       else
+         let exit_code = Subprocess.exit_code given.status |> string_of_int in
+         print_endline " ✘";
+         print_endline
+           "------------------------ OUTPUT ------------------------";
+         print_endline given.stdout;
+         print_endline given.stderr;
+         print_endline
+           ("ERROR: Expected return code "
+           ^ string_of_int expected_status
+           ^ " but got " ^ exit_code);
+         exit 1);
+      Stdlib.flush_all ());
+  unsupported
+  |> List.iter (fun f ->
+      if not (Files.exists f) then (
+        print_endline ("Missing unsupported file: " ^ Fpath.to_string f);
+        exit 1)
+      else print_endline ("TODO:  " ^ Fpath.to_string f));
+  let missed = missed_files (v ".") in
+  if not (Fpath.Set.is_empty missed) then (
+    let missed =
+      missed |> Fpath.Set.to_list |> List.sort Fpath.compare
+      |> List.map Fpath.to_string |> String.concat " "
+    in
+    print_endline "";
+    print_endline ("ERROR: The following files are not being checked: " ^ missed);
+    exit (-1))
+  else ()
