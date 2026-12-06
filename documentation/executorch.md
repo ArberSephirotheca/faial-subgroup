@@ -142,9 +142,10 @@ For the 343 alarms of sarc/1.5 outside the cooperative-matrix shaders, this
 left: 108 DRF at the real local size, 2 DRF at the one size checked of their
 possible sizes, 16 DRF with the specialization constants tied to the local
 size, 42 DRF with sizes, strides, and limits in [1, 65535], 13 DRF with a host
-check, 12 in shaders the host never dispatches, 123 whose witness needs an
-unknown value (checker imprecision), 11 that need relations between tensor
-sizes, and the two bugs above (8 variants each).
+check, 12 in shaders the host never dispatches, 93 whose witness needs an
+unknown value (checker imprecision), 30 that reach the 10 s solver limit with
+no witness, 11 that need relations between tensor sizes, and the two bugs
+above (8 variants each).
 `documentation/trust-base.md` lists what the checker assumes about GLSL.
 
 ## 6. Confirm on a GPU (optional)
