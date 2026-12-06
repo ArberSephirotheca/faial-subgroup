@@ -256,8 +256,8 @@ instance; it does not turn that collective into a memory-ordering operation.
 
 ### Repeated Barrier Sites
 
-A static site id cannot distinguish loop iterations. In the intended design,
-source extraction marks a site as `may_repeat` whenever it occurs in a `for`,
+A static site id cannot distinguish loop iterations. Source extraction
+marks a site as `may_repeat` whenever it occurs in a `for`,
 `while`, or `do-while` condition, body, or increment. The subgroup phase
 encoding then does not classify a repeated memory-ordering barrier by static
 site alone: `Subgroup_event.from_subgroup_kernel` refuses it
@@ -272,22 +272,14 @@ subgroup-local ordering; this is conservative and can report a potential race
 that the scoped phase encoding could discharge. Participation remains checked
 by the subgroup uniformity analysis in both cases.
 
-Known soundness bug. The current implementation does not realize this design.
-Source extraction never sets `may_repeat`: `Subgroup_matrix.Site.make`
-defaults it to `false`, `subgroup_source.ml` creates every site without it,
-and only `drf/test/test_memory_event.ml` sets it. The refusal in
-`memory_event.ml` and the repeated-site fallback in `drf/bin/app.ml` therefore
-never trigger from CUDA input. A barrier inside a loop gets one static phase
-step, so an access after the barrier in iteration `i` and an access before the
-barrier in iteration `i + 1` are treated as barrier-separated, although no
-barrier separates them. For example, a loop of 4 iterations with the body
-`s[threadIdx.x] = v; __syncwarp(); v = s[(threadIdx.x + 1) % 32];`, block 32,
-and `--subgroup-size=32` is reported `drf_full: drf`, although the write of
-iteration `i + 1` races with the read of iteration `i`. The same loop with
-`__syncthreads()` and block 64, in a kernel that takes the subgroup route
-(for example, because it also calls `__syncwarp()`), is also reported DRF. The ordinary route reports both races. Until extraction
-marks loop sites, a subgroup-route DRF verdict is not sound for a kernel with
-a memory-ordering barrier inside a loop.
+History: before 2026-12-05, extraction never set `may_repeat`, so neither
+the refusal nor the fallback ran from CUDA input, and a race between two
+iterations of a loop with a barrier was reported `drf_full: drf` on the
+subgroup route. The examples
+`examples/drf/racy-subgroup-loop-syncwarp.cu` and
+`examples/drf/racy-subgroup-loop-syncthreads.cu` pin the fix, and
+`examples/drf/drf-subgroup-loop-syncwarp-pair.cu` pins the conservative false
+alarm of the fallback for warp barriers.
 
 The aligned loop protocol also runs when the per-site result is DRF and
 `needs_complete_memory_check` holds, that is, when the protocol has an access
@@ -458,8 +450,7 @@ The local implementation adds the following logical concepts.
    is not fail-closed: ordinary lowering turns recognized PTX templates into
    synchronization and drops unknown templates with a warning, and the
    subgroup collector skips inline assembly. Repeated memory-ordering barriers
-   are intended to use the loop-aware protocol described above, but the
-   current extraction does not trigger it (see the known soundness bug).
+   use the loop-aware protocol described above.
 
 ## Code Map
 
@@ -520,6 +511,6 @@ subgroup route, missing source facts, and unresolved template facts prevent
 obligation generation rather than producing a DRF verdict. Missing launch
 facts do not: without a block dimension, each obligation uses a symbolic
 invocation domain (`blockDim > 0` and `0 <= threadIdx < blockDim` for both
-tasks). Unknown inline PTX is dropped rather than rejected. The current
-implementation does not meet the statement for a kernel with a
-memory-ordering barrier inside a loop (see the known soundness bug).
+tasks). Unknown inline PTX is dropped rather than rejected. Builds before
+2026-12-05 did not meet the statement for a kernel with a memory-ordering
+barrier inside a loop (see Repeated Barrier Sites).

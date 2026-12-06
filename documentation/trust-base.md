@@ -58,16 +58,15 @@ turn a racy kernel into a pass.
 
 ## Known incompleteness
 
-One known bug misses races:
+The gaps below cause false alarms or explicit errors, not missed races; a
+missed race is a bug. Builds before 2026-12-05 had one: extraction never
+marked a loop site as repeating, so on the subgroup route a race between two
+iterations of a loop with a barrier was reported `drf_full: drf`. Check
+subgroup-route results from those builds again.
 
-- **Loops on the subgroup route (soundness bug).** Extraction never marks a
-  site as repeating, so the loop-aware fallback never runs. A race between
-  two iterations of a loop with a barrier is reported `drf_full: drf`; the
-  ordinary route reports it. See the
-  [formalization note](subgroup-map-formalization.md) for the mechanism.
-
-The other gaps cause false alarms or explicit errors, not missed races; a
-missed race is a bug.
+- A barrier inside a loop sends the memory check to the aligned loop
+  protocol, which orders block barriers but not warp barriers, so a loop
+  that relies on `__syncwarp` can raise a false alarm.
 
 - WMMA load/store footprints are recorded, but the memory check covers only
   ordinary source effects. Matrix-tile memory is not verified.

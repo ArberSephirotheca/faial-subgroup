@@ -70,8 +70,7 @@ The subgroup report separates `mem_drf`, `subgroup_uniformity`, and
 facts, unsupported forms, and solver failures remain explicit in the report.
 
 [The trust base](documentation/trust-base.md) states what a verdict claims,
-what it trusts without checking, and its known gaps, including a known
-soundness bug for loops on the subgroup route.
+what it trusts without checking, and its known gaps.
 
 # Build from source
 

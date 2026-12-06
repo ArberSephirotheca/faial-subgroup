@@ -2623,6 +2623,39 @@ let test_one_path_loop_increment_alias_does_not_escape () : unit =
       Alcotest.fail
         "one-path loop increment alias did not route to subgroup carrier"
 
+let test_loop_sites_may_repeat () : unit =
+  let repeats code =
+    match
+      Source.route_program ~target_config:(subgroup_config ())
+        [ D_lang.Def.Kernel (kernel "loop_sites" code) ]
+      |> expect_route_ok
+    with
+    | [ Source.Subgroup_matrix subgroup ] ->
+        List.map
+          (fun stmt -> SM.Site.may_repeat (SM.Stmt.site stmt))
+          subgroup.matrix_kernel.body
+    | _ -> Alcotest.fail "loop kernel did not route to subgroup carrier"
+  in
+  let for_loop body =
+    D_lang.Stmt.ForStmt
+      { init = None; cond = Some (thread_x_lt_32 ()); inc = D_lang.Stmt.Skip; body }
+  in
+  Alcotest.(check (list bool))
+    "a straight-line site does not repeat" [ false ] (repeats syncwarp_stmt);
+  Alcotest.(check (list bool))
+    "a for-body site repeats" [ true ] (repeats (for_loop syncwarp_stmt));
+  Alcotest.(check (list bool))
+    "a while-body site repeats" [ true ]
+    (repeats
+       (D_lang.Stmt.WhileStmt { cond = thread_x_lt_32 (); body = syncwarp_stmt }));
+  Alcotest.(check (list bool))
+    "a do-while-body site repeats" [ true ]
+    (repeats
+       (D_lang.Stmt.DoStmt { cond = thread_x_lt_32 (); body = syncwarp_stmt }));
+  Alcotest.(check (list bool))
+    "a site after the loop does not repeat" [ true; false ]
+    (repeats (D_lang.Stmt.Seq (for_loop syncwarp_stmt, syncwarp_stmt)))
+
 let test_loop_and_switch_controls_record_site_control () : unit =
   let for_control =
     expect_single_site_control "for_guarded_syncwarp"
@@ -3245,6 +3278,9 @@ let tests : unit Alcotest.test_case list =
     ( "loop and switch controls record site control",
       `Quick,
       test_loop_and_switch_controls_record_site_control );
+    ( "loop sites may repeat",
+      `Quick,
+      test_loop_sites_may_repeat );
     ( "subgroup memory excludes thread-private arrays",
       `Quick,
       test_subgroup_memory_excludes_thread_private_arrays );
