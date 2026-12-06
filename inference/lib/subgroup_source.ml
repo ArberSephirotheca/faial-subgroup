@@ -556,7 +556,7 @@ let is_memory_global_builtin (x : Variable.t) : bool =
     (Variable.bid_list @ Variable.bdim_list @ Variable.gdim_list)
 
 let target_subgroup_size_value (state : collect_state) : int option =
-  SM.Target_config.cuda_x_contiguous_subgroup_size state.target_config
+  SM.Target_config.cuda_subgroup_size state.target_config
   |> Option.map SM.Target_config.subgroup_size_value
 
 let rec int_constant_of_expr (state : collect_state) :
@@ -634,7 +634,8 @@ let expr_is_configured_subgroup_id (state : collect_state)
     (expr : D_lang.Expr.t) : bool =
   match expr with
   | BinaryOperator { opcode = "/"; lhs; rhs; _ } ->
-      expr_is_thread_x_coordinate state lhs
+      SM.Target_config.x_contiguous state.target_config
+      && expr_is_thread_x_coordinate state lhs
       && Option.equal Int.equal
            (target_subgroup_size_value state)
            (int_constant_of_expr state rhs)
@@ -644,7 +645,7 @@ let expr_is_configured_thread_uniform_coordinate (state : collect_state)
     (expr : D_lang.Expr.t) : bool =
   match variable_of_ident_or_member expr with
   | Some var ->
-      Option.is_some (target_subgroup_size_value state)
+      SM.Target_config.x_contiguous state.target_config
       && (Variable.equal var Variable.tid_y || Variable.equal var Variable.tid_z)
   | None -> false
 
@@ -734,13 +735,14 @@ let rec nexp_is_source_uniform (state : collect_state) : Exp.nexp -> bool =
       false
   | Var x
     when Variable.equal x Variable.tid_y || Variable.equal x Variable.tid_z ->
-      Option.is_some (target_subgroup_size_value state)
+      SM.Target_config.x_contiguous state.target_config
   | Var x ->
       is_source_uniform_builtin x || is_explicit_source_uniform_var state x
   | Binary (Div _, Var x, Num size)
     when Variable.equal x Variable.tid_x
          || Variable.Set.mem x state.thread_x_coordinate_vars ->
-      Option.equal Int.equal (target_subgroup_size_value state) (Some size)
+      SM.Target_config.x_contiguous state.target_config
+      && Option.equal Int.equal (target_subgroup_size_value state) (Some size)
   | Binary (Mod _, Var x, _)
     when Variable.equal x Variable.tid_x
          || Variable.Set.mem x state.thread_x_coordinate_vars ->
@@ -3206,7 +3208,7 @@ let subgroup_kernel_of_kernel (context_defs : D_lang.Def.t list)
     ~(uniform_preserving_calls : StringSet.t) ~(subgroup_helpers : StringSet.t)
     (kernel : D_lang.Kernel.t) : (subgroup_kernel, error) result =
   let ( let* ) = Result.bind in
-  match SM.Target_config.cuda_x_contiguous_subgroup_size target_config with
+  match SM.Target_config.cuda_subgroup_size target_config with
   | None ->
       Error (Missing_subgroup_config { kernel = D_lang.Kernel.label kernel })
   | Some _ ->

@@ -27,6 +27,7 @@ module Target_config : sig
 
   type cuda_lane_mapping =
     | Thread_idx_x_contiguous of { subgroup_size : subgroup_size }
+    | Linear_thread_idx of { subgroup_size : subgroup_size }
 
   type cuda_config = { lane_mapping : cuda_lane_mapping }
   type t = Cuda of cuda_config | Missing of { target : target }
@@ -39,6 +40,9 @@ module Target_config : sig
   val subgroup_size_exn : int -> subgroup_size
   val subgroup_size_value : subgroup_size -> int
   val cuda_x_contiguous : subgroup_size -> t
+  val cuda_linear : subgroup_size -> t
+  val x_contiguous_matches_cuda : subgroup_size -> Dim3.t -> bool
+  val cuda_for_block_dim : subgroup_size -> Dim3.t option -> t
   val missing_cuda : t
   val cuda_thread_idx : thread_projection
   val cuda_thread_idx_with_suffix : string -> thread_projection
@@ -49,7 +53,8 @@ module Target_config : sig
     right:thread_projection ->
     (Exp.bexp, error) result
 
-  val cuda_x_contiguous_subgroup_size : t -> subgroup_size option
+  val cuda_subgroup_size : t -> subgroup_size option
+  val x_contiguous : t -> bool
   val target_to_string : target -> string
   val error_to_string : error -> string
   val to_string : t -> string

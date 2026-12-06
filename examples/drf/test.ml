@@ -212,6 +212,22 @@ let tests =
     ( "racy-subgroup-loop-syncwarp-cross-warp.cu",
       [ "--subgroup-size=32"; "--block-dim=64" ],
       1 );
+    (* CUDA numbers threads by x + blockDim.x * y, so the rule "equal y and
+       equal x / 32" gives CUDA's warps only when blockDim.x is a multiple
+       of 32 or the block has one row. Other block sizes use the linear
+       rule. *)
+    ( "racy-subgroup-syncwarp-block-48x2.cu",
+      [ "--subgroup-size=32"; "--block-dim=[48,2]" ],
+      1 );
+    ( "drf-subgroup-syncwarp-block-64x2.cu",
+      [ "--subgroup-size=32"; "--block-dim=[64,2]" ],
+      0 );
+    ( "racy-subgroup-y-branch-syncwarp.cu",
+      [ "--subgroup-size=32"; "--block-dim=[16,2]" ],
+      1 );
+    ( "racy-subgroup-y-branch-syncwarp.cu",
+      [ "--subgroup-size=32"; "--block-dim=[32,2]" ],
+      0 );
     (* A data-race free example as long as the analysis understands typedefs. *)
     ("drf-typedef.cu", [], 0);
     (* The running example of CAV21 *)

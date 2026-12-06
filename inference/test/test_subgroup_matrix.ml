@@ -57,6 +57,55 @@ let test_explicit_cuda_subgroup_config () : unit =
     "same-subgroup formula uses explicit x-contiguous subgroup size" true
     (Stage0.Common.contains ~substring:"/ 32" rendered)
 
+(* CUDA puts linear thread ids x + bdx * (y + bdy * z) in runs of 32. The
+   x-contiguous rule is used only for block sizes where it gives the same
+   warps; otherwise the linear rule is. *)
+let test_cuda_lane_mapping_follows_block_size () : unit =
+  let size = SM.Target_config.subgroup_size_exn 32 in
+  let config block_dim =
+    SM.Target_config.cuda_for_block_dim size block_dim
+    |> SM.Target_config.x_contiguous
+  in
+  let dim x y = Some (Dim3.make ~x ~y ()) in
+  Alcotest.(check (list bool))
+    "x-contiguous only where it matches CUDA"
+    [ true; true; true; false; false; false ]
+    (List.map config
+       [ dim 64 2; dim 48 1; dim 32 4; dim 48 2; dim 16 2; None ]);
+  let same_warp ~bdx ~bdy (x1, y1) (x2, y2) =
+    let left = SM.Target_config.cuda_thread_idx_with_suffix "_1" in
+    let right = SM.Target_config.cuda_thread_idx_with_suffix "_2" in
+    let formula =
+      SM.Target_config.same_subgroup
+        (SM.Target_config.cuda_linear size)
+        ~left ~right
+      |> expect_config_ok
+    in
+    let subst =
+      [
+        (Variable.bdim_x, bdx); (Variable.bdim_y, bdy);
+        (left.x, x1); (left.y, y1); (left.z, 0);
+        (right.x, x2); (right.y, y2); (right.z, 0);
+      ]
+      |> List.map (fun (v, n) -> (Variable.name v, Exp.Num n))
+      |> Subst.SubstAssoc.make
+    in
+    match Exp.b_eval_res (Subst.ReplaceAssoc.b_subst subst formula) with
+    | Ok value -> value
+    | Error error -> Alcotest.fail error
+  in
+  (* blockDim (48, 2): warp 1 is (32..47, 0) and (0..15, 1). *)
+  Alcotest.(check (list bool))
+    "linear warps of a 48 x 2 block" [ true; false; false ]
+    [
+      same_warp ~bdx:48 ~bdy:2 (40, 0) (8, 1);
+      same_warp ~bdx:48 ~bdy:2 (0, 1) (20, 1);
+      same_warp ~bdx:48 ~bdy:2 (0, 0) (40, 0);
+    ];
+  Alcotest.(check bool)
+    "a 16 x 2 block is one warp" true
+    (same_warp ~bdx:16 ~bdy:2 (3, 0) (12, 1))
+
 let test_missing_subgroup_config_fails_explicitly () : unit =
   let left = SM.Target_config.cuda_thread_idx in
   let right = SM.Target_config.cuda_thread_idx_with_suffix "_other" in
@@ -177,6 +226,8 @@ let tests : unit Alcotest.test_case list =
   [
     ("site identity is stable", `Quick, test_site_identity_is_stable);
     ("explicit CUDA subgroup config", `Quick, test_explicit_cuda_subgroup_config);
+    ( "CUDA lane mapping follows the block size", `Quick,
+      test_cuda_lane_mapping_follows_block_size );
     ( "missing subgroup config fails explicitly",
       `Quick,
       test_missing_subgroup_config_fails_explicitly );

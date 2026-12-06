@@ -430,9 +430,12 @@ let parse_cuda_program ~abort_on_parsing_failure ~block_dim ~grid_dim ~includes
   in
   (options, program, launch_wrappers)
 
-let subgroup_target_config (subgroup_size : int) : SM.Target_config.t =
+(* The lane mapping must be chosen from the block size the subgroup check
+   assumes, [analysis_block_dim] in [parse]. *)
+let subgroup_target_config ~(block_dim : Dim3.t option) (subgroup_size : int)
+    : SM.Target_config.t =
   match SM.Target_config.subgroup_size subgroup_size with
-  | Ok size -> SM.Target_config.cuda_x_contiguous size
+  | Ok size -> SM.Target_config.cuda_for_block_dim size block_dim
   | Error error ->
       Logger.Colors.error (fun () -> SM.Target_config.error_to_string error);
       exit 2
@@ -472,7 +475,7 @@ let kernel_of_routed ~rejected
 let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
     ~opaque_calls ~infer_cond_bound ~extra_files ~ignore_parsing_errors ~macros
     ~cu_to_json ~ignore_asserts ~assume_launch ~cbor ~only_kernel ~rules
-    ~(subgroup_size : int) : parsed =
+    ~analysis_block_dim ~(subgroup_size : int) : parsed =
   if String.ends_with ~suffix:".wgsl" filename then (
     Logger.Colors.error (fun () ->
         "--subgroup-size is only supported for CUDA subgroup/matrix analysis.");
@@ -484,7 +487,9 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
       ~block_dim ~grid_dim ~includes ~macros ~cu_to_json ~ignore_asserts
       ~launch_params:assume_launch ~cbor ~extra_files filename
   in
-  let target_config = subgroup_target_config subgroup_size in
+  let target_config =
+    subgroup_target_config ~block_dim:(analysis_block_dim options) subgroup_size
+  in
   match
     Subgroup_source.route_program ~target_config ?only_kernel ~launch_wrappers
       program
@@ -569,6 +574,13 @@ let parse ~extra_files ~filename ~timeout ~show_proofs ~show_proto ~show_wf
             exit 2)
   in
   let launch_contract = parse_launch_contract launch_contract in
+  (* The block size the analysis assumes: none under --all-dims, the row's
+     under a launch contract, otherwise the parsed one. *)
+  let analysis_block_dim (options : Gv_parser.t) : Dim3.t option =
+    match launch_contract with
+    | Some contract -> Launch_contract.block_dim_option contract
+    | None -> if all_dims then None else Some options.block_dim
+  in
   let block_dim, params =
     match launch_contract with
     | None -> (block_dim, params)
@@ -586,7 +598,7 @@ let parse ~extra_files ~filename ~timeout ~show_proofs ~show_proto ~show_wf
         parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
           ~opaque_calls ~infer_cond_bound ~extra_files ~ignore_parsing_errors
           ~macros ~cu_to_json ~ignore_asserts ~assume_launch ~cbor ~only_kernel
-          ~rules ~subgroup_size
+          ~rules ~analysis_block_dim ~subgroup_size
   in
   let kernels =
     match launch_contract with
@@ -639,12 +651,7 @@ let parse ~extra_files ~filename ~timeout ~show_proofs ~show_proto ~show_wf
       ~rename:(fun kernel name -> with_kernel_name name kernel)
       ~taken:Common.StringSet.empty kernels
   in
-  let block_dim = if all_dims then None else Some parsed.options.block_dim in
-  let block_dim =
-    match launch_contract with
-    | None -> block_dim
-    | Some contract -> Launch_contract.block_dim_option contract
-  in
+  let block_dim = analysis_block_dim parsed.options in
   let grid_dim =
     match launch_contract with
     | None -> if all_dims then None else Some parsed.options.grid_dim
