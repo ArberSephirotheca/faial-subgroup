@@ -36,8 +36,27 @@ let tests =
     (* A subgroup barrier orders nothing until the subgroup route covers
        GLSL. *)
     ("racy-subgroup-barrier.comp", [], 1);
-    (* Image accesses are not modeled, so the shader is rejected. *)
-    ("unsupported-image.comp", [], 2);
+    (* Images and textures are arrays indexed by the coordinate. *)
+    ("drf-image-store.comp", [], 0);
+    ("racy-image-store-column.comp", [], 1);
+    ("drf-texel-fetch-copy.comp", [], 0);
+    (* Vectors, structs, and helpers that return them are split into
+       scalar leaves. *)
+    ("drf-vector-locals.comp", [], 0);
+    ("racy-vector-locals.comp", [], 1);
+    ("drf-struct-helper.comp", [], 0);
+    ("racy-struct-helper.comp", [], 1);
+    ("drf-uniform-struct.comp", [], 0);
+    (* A run-time index into a run-time-chosen element. *)
+    ("drf-nested-runtime-index.comp", [], 0);
+    ("racy-nested-runtime-index.comp", [], 1);
+    (* An out argument is unknown after the call. *)
+    ("racy-out-parameter.comp", [], 1);
+    (* A component of a memory element stands for the whole element. *)
+    ("drf-shared-vec4-components.comp", [], 0);
+    ("racy-shared-vec4-component.comp", [], 1);
+    (* An operation with memory effects that is not modeled is rejected. *)
+    ("unsupported-cooperative-matrix.comp", [], 2);
   ]
 
 let unsupported : Fpath.t list = [] |> List.map (fun x -> Fpath.(v "." / x))

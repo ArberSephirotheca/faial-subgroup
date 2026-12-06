@@ -1,7 +1,7 @@
 #version 450
-// Image accesses are not modeled yet, so the shader is rejected.
+// The invocations of one column store the same pixel of row 0.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0, r32f) uniform writeonly image2D img;
 void main() {
-  imageStore(img, ivec2(gl_GlobalInvocationID.xy), vec4(1.0));
+  imageStore(img, ivec2(gl_GlobalInvocationID.x, 0), vec4(1.0));
 }

@@ -1,0 +1,12 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+// Cooperative matrix loads and stores touch memory and are not modeled, so
+// the shader is rejected rather than checked without those accesses.
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer A { float a[]; };
+void main() {
+  coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> m;
+  coopMatLoad(m, a, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+  coopMatStore(m, a, 256, 16, gl_CooperativeMatrixLayoutRowMajor);
+}

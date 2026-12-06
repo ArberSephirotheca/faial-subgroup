@@ -3148,6 +3148,9 @@ module Statement = struct
         location : Location.t;
       }
     | WorkGroupUniformLoad of { pointer : Expression.t; result : Ident.t }
+    | Let of { var : Variable.t; ty : Type.t; value : Expression.t }
+        (** A local declared here with its value; only the GLSL front end
+            (G_to_w) produces it. *)
     | Call of {
         function_ : string;
         arguments : Expression.t list;
@@ -3193,6 +3196,7 @@ module Statement = struct
     | SubgroupCollectiveOperation { argument = e; _ }
     | SubgroupGather { argument = e; _ }
     | WorkGroupUniformLoad { pointer = e; _ }
+    | Let { value = e; _ }
     | Atomic { pointer = e; _ }
     | Switch { selector = e; _ }
     | If { condition = e; _ } ->
@@ -3240,6 +3244,7 @@ module Statement = struct
             { pointer = f pointer; fun_; value = f value; result; location }
       | WorkGroupUniformLoad { pointer; result } ->
           WorkGroupUniformLoad { pointer = f pointer; result }
+      | Let { var; ty; value } -> Let { var; ty; value = f value }
       | Call { function_; arguments; result } ->
           Call { function_; arguments = List.map f arguments; result }
       | SubgroupBallot { result; predicate } ->
@@ -3439,6 +3444,8 @@ module Statement = struct
             (Expression.to_string pointer)
         in
         [ Line line ]
+    | Let { var; value; _ } ->
+        [ Line (Printf.sprintf "var %s = %s;" (Variable.name var) (Expression.to_string value)) ]
     | Call { function_; arguments; result } ->
         let result =
           result

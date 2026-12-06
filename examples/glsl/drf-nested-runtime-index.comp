@@ -1,0 +1,12 @@
+#version 450
+// a[k / 4][k % 4] is k, so invocation t stores slot t.
+layout(local_size_x = 64) in;
+shared uint s[64];
+void main() {
+  uvec4 a[2];
+  a[0] = uvec4(0u, 1u, 2u, 3u);
+  a[1] = uvec4(4u, 5u, 6u, 7u);
+  uint t = gl_LocalInvocationID.x;
+  uint k = t % 8u;
+  s[t / 8u * 8u + a[k / 4u][k % 4u]] = t;
+}

@@ -1,0 +1,15 @@
+#version 450
+// A helper returns a struct holding a vector; the eight invocations of a
+// row store the same slot.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+struct Index { ivec2 data; };
+Index make_index(uint g) {
+  Index r;
+  r.data = ivec2(int(g) % 8, int(g) / 8);
+  return r;
+}
+void main() {
+  Index i = make_index(gl_GlobalInvocationID.x);
+  data[i.data.y * 8] = gl_GlobalInvocationID.x;
+}

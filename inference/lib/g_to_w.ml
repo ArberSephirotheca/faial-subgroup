@@ -1,19 +1,27 @@
 (* Lower a GLSL compute shader (G_lang) to W_lang, so that the WGSL pipeline
    (W_to_imp and the checker) analyses it.
 
-   - Each member of a buffer or uniform block becomes its own global, named
-     "<instance>.<member>" (the member alone for an anonymous block). A scalar
-     buffer member or scalar shared variable becomes a one-element array, since
-     it is memory that threads can race on, not a kernel parameter.
+   Values of a composite type (vector, struct, matrix, small array) are split
+   into scalar leaves, named by path: a local [pos] of type ivec3 is the three
+   locals [pos.x], [pos.y], [pos.z], and a parameter or uniform member is split
+   the same way. A function that returns a composite becomes one function per
+   leaf, so the index arithmetic of helpers stays exact after inlining.
+
+   - Each member of a buffer block is memory, named "<instance>.<member>" (the
+     member alone for an anonymous block); a non-array member is a one-cell
+     array. Each leaf of a uniform block member is a kernel parameter.
+   - An image or texture is an array in global memory indexed by its
+     coordinate: texelFetch and imageLoad read it, imageStore writes it,
+     sampling reads it at an unknown index.
    - Built-in thread ids become the variables WGSL's built-ins become. Subgroup
-     built-ins differ per thread, so each use reads a fresh local with no
-     known value.
+     built-ins differ per thread, so each use reads a fresh local with no known
+     value.
    - barrier() is a workgroup barrier. Memory barriers and subgroup barriers
-     order nothing here; subgroup operations give unknown values.
+     order nothing; subgroup operations give unknown values.
    - A user call or an atomic inside an expression is hoisted into a statement
      before it. A switch becomes a chain of ifs.
-   - Image operations are rejected (Unsupported), so a shader that uses them
-     fails explicitly instead of being checked without its image accesses. *)
+   - An operation that is neither modeled nor known to be free of memory
+     effects is rejected (Unsupported), so that no access is dropped. *)
 open Stage0
 open Protocols
 module G = G_lang
@@ -75,26 +83,147 @@ module Types = struct
   let one (t : W.Type.t) : W.Type.t = W.Type.array ~size:(Constant 1) t
 end
 
-(* What a global symbol is, by symbol id. *)
+(* ---- Leaves ---- *)
+
+(* A scalar leaf of a type: the suffix that names it, its index path (struct
+   field, matrix column, vector component, array element), and its type. *)
+type leaf = { suffix : string; path : int list; lty : G.Type.t }
+
+exception Too_big
+
+let max_leaves = 64
+let component_names = [| "x"; "y"; "z"; "w" |]
+
+let scalar_type (t : G.Type.t) : G.Type.t =
+  { t with vector = 1; matrix = None; array = []; fields = []; sampler = None }
+
+let rec leaves (t : G.Type.t) : leaf list =
+  let l =
+    match t.array with
+    | n :: _ when n > 0 && n <= max_leaves ->
+        let el = leaves (G.Type.element t) in
+        List.concat
+          (List.init n (fun i ->
+               List.map
+                 (fun x -> { x with suffix = Printf.sprintf "[%d]%s" i x.suffix; path = i :: x.path })
+                 el))
+    | _ :: _ -> raise Too_big
+    | [] -> (
+        match t.matrix with
+        | Some (c, r) ->
+            List.concat
+              (List.init c (fun i ->
+                   List.init r (fun j ->
+                       {
+                         suffix = Printf.sprintf ".c%d.%s" i component_names.(j);
+                         path = [ i; j ];
+                         lty = scalar_type t;
+                       })))
+        | None when t.fields <> [] ->
+            List.concat
+              (List.mapi
+                 (fun k (f : G.Type.field) ->
+                   List.map
+                     (fun x -> { x with suffix = "." ^ f.name ^ x.suffix; path = k :: x.path })
+                     (leaves f.ty))
+                 t.fields)
+        | None when t.vector > 1 ->
+            List.init t.vector (fun k ->
+                { suffix = "." ^ component_names.(k); path = [ k ]; lty = scalar_type t })
+        | None -> [ { suffix = ""; path = []; lty = scalar_type t } ])
+  in
+  if List.length l > max_leaves then raise Too_big else l
+
+let leaf_count (t : G.Type.t) : int = List.length (leaves t)
+
+let rec sub (l : 'a list) (offset : int) (count : int) : 'a list =
+  match l with
+  | [] -> []
+  | x :: rest ->
+      if offset > 0 then sub rest (offset - 1) count
+      else if count > 0 then x :: sub rest 0 (count - 1)
+      else []
+
+(* The leaves of field, column, component, or element [k] of [t]. *)
+let child_range (loc : Location.t) (t : G.Type.t) (k : int) : int * int * G.Type.t =
+  match (t.array, t.matrix, t.fields) with
+  | _ :: _, _, _ ->
+      let e = G.Type.element t in
+      let n = leaf_count e in
+      (k * n, n, e)
+  | [], Some (_, r), _ -> (k * r, r, { (scalar_type t) with vector = r })
+  | [], None, _ :: _ ->
+      let before = List.filteri (fun i _ -> i < k) t.fields in
+      let f = List.nth t.fields k in
+      (List.fold_left (fun acc (g : G.Type.field) -> acc + leaf_count g.ty) 0 before, leaf_count f.ty, f.ty)
+  | [], None, [] when t.vector > 1 -> (k, 1, scalar_type t)
+  | [], None, [] when k = 0 -> (0, 1, t)  (* a scalar's own .x *)
+  | _ -> unsupported loc "component of a scalar"
+
+(* ---- Context ---- *)
+
 type global =
-  | Block of { prefix : string; fields : G.Type.field list }
+  | Buffer_block of { prefix : string; fields : G.Type.field list }
+  | Uniform_block of { prefix : string; fields : G.Type.field list }
   | Memory of { name : string; scalar : bool }  (** shared variable *)
-  | Parameter of string  (** spec constant: unknown at compile time *)
-  | Image
+  | Parameter of string  (** scalar specialization constant *)
+  | Image of { name : string; rank : int; base_ty : W.Type.t }
+
+(* A local, parameter, or uniform split into scalar leaves, or one too large
+   to split, whose value is unknown. *)
+type split = Leaves of W.Expression.t list | Big
+
+type fn_info = {
+  kernel : string;
+  result : G.Type.t;
+  split_result : bool;
+  param_storage : string list;  (** "in", "out", "inout", ... per parameter *)
+  param_types : G.Type.t list;
+}
 
 type func = {
   mutable locals : W.LocalDeclaration.t list;
-  local_vars : (int, Variable.t) Hashtbl.t;
+  local_vars : (int, split) Hashtbl.t;
   used_names : (string, unit) Hashtbl.t;
-  params : (int, Variable.t) Hashtbl.t;
+  params : (int, split) Hashtbl.t;
   mutable pre : W.Statement.t list;  (** hoisted statements, reversed *)
+  return_leaf : int option;  (** the leaf this copy of a split function returns *)
+  mutable depth : int;  (** nesting in branches and loops *)
+  mutable pending : W.LocalDeclaration.t list;
+      (** leaves not declared yet: the first assignment, when it is not
+          nested, declares one where it stands (Let), which keeps its value
+          exact when Faial inlines the function *)
 }
 
 type ctx = {
   globals : (int, global) Hashtbl.t;
-  functions : (string, string) Hashtbl.t;  (** mangled name -> kernel name *)
+  functions : (string, fn_info) Hashtbl.t;  (** by mangled name *)
   counter : int ref;
 }
+
+let new_func ?(return_leaf = None) () : func =
+  { locals = []; local_vars = Hashtbl.create 16; used_names = Hashtbl.create 16;
+    params = Hashtbl.create 8; pre = []; return_leaf; depth = 0; pending = [] }
+
+let is_pending (f : func) (v : Variable.t) : bool =
+  List.exists (fun (d : W.LocalDeclaration.t) -> Variable.equal d.var v) f.pending
+
+(* Declare pending leaves at the start of the function. *)
+let settle (f : func) (es : W.Expression.t list) : unit =
+  List.iter
+    (function
+      | W.Expression.Ident { var; _ } when is_pending f var ->
+          let d, rest = List.partition (fun (d : W.LocalDeclaration.t) -> Variable.equal d.var var) f.pending in
+          f.pending <- rest;
+          f.locals <- f.locals @ d
+      | _ -> ())
+    es
+
+let nested (f : func) (g : unit -> 'a) : 'a =
+  f.depth <- f.depth + 1;
+  let r = g () in
+  f.depth <- f.depth - 1;
+  r
 
 let member_name (prefix : string) (field : string) : string =
   if prefix = "" then field else prefix ^ "." ^ field
@@ -120,25 +249,44 @@ let flush (f : func) : W.Statement.t list =
   f.pre <- [];
   l
 
-let declare_local (f : func) ?(init = None) (var : Variable.t) (ty : W.Type.t) : unit =
-  f.locals <- f.locals @ [ { W.LocalDeclaration.var; init; ty } ]
+let declare_local (f : func) (var : Variable.t) (ty : W.Type.t) : unit =
+  f.locals <- f.locals @ [ { W.LocalDeclaration.var; init = None; ty } ]
 
-(* A local of the source program, by symbol id; shadowed names get a suffix. *)
-let local (f : func) ~(id : int) ~(name : string) ~(loc : Location.t) (ty : W.Type.t) :
-    Variable.t =
+let unique_name (f : func) (name : string) : string =
+  let rec pick k =
+    let n = if k = 0 then name else name ^ "__" ^ string_of_int k in
+    if Hashtbl.mem f.used_names n then pick (k + 1) else n
+  in
+  let n = pick 0 in
+  Hashtbl.add f.used_names n ();
+  n
+
+(* The leaves of a source local, declared on first use. *)
+let local (f : func) ~(id : int) ~(name : string) ~(loc : Location.t) (ty : G.Type.t) : split =
   match Hashtbl.find_opt f.local_vars id with
-  | Some v -> v
+  | Some s -> s
   | None ->
-      let rec pick k =
-        let n = if k = 0 then name else name ^ "__" ^ string_of_int k in
-        if Hashtbl.mem f.used_names n then pick (k + 1) else n
+      let s =
+        match leaves ty with
+        | exception Too_big -> Big
+        | ls ->
+            let base = unique_name f name in
+            Leaves
+              (List.map
+                 (fun l ->
+                   let t = Types.tr ~loc l.lty in
+                   let v = Variable.make ~name:(base ^ l.suffix) ~location:loc () |> Variable.set_label (name ^ l.suffix) in
+                   f.pending <- f.pending @ [ { W.LocalDeclaration.var = v; init = None; ty = t } ];
+                   var_ident ~kind:W.IdentKind.LocalVariable v t)
+                 ls)
       in
-      let n = pick 0 in
-      Hashtbl.add f.used_names n ();
-      let v = Variable.make ~name:n ~location:loc () |> Variable.set_label name in
-      Hashtbl.add f.local_vars id v;
-      declare_local f v ty;
-      v
+      Hashtbl.add f.local_vars id s;
+      s
+
+let unknown ?(ty = W.Type.i32) (args : W.Expression.t list) : W.Expression.t =
+  (* Any math function except Min and Max is an unknown value to W_to_imp;
+     the reads in [args] are kept, and the zero value gives the type. *)
+  Math { fun_ = Abs; args = ZeroValue ty :: args }
 
 let u32 = W.Type.u32
 
@@ -183,19 +331,12 @@ let literal (ty : G.Type.t) (v : G.value) : W.Expression.t =
   | Int i, _ -> Literal (I32 i)
   | Float x, "double" -> Literal (F64 x)
   | Float x, _ -> Literal (F32 x)
-  | Null, _ -> Literal (F32 0.)
-
-let constant (ty : G.Type.t) (values : G.value list) : W.Expression.t =
-  match values with
-  | [ v ] -> literal ty v
-  | l -> Compose { ty = Types.tr ty; components = List.map (literal ty) l }
+  | Null, _ -> unknown []
 
 let binary_op : string -> W.BinaryOperator.t option = function
   | "EOpAdd" -> Some Add
   | "EOpSub" -> Some Subtract
-  | "EOpMul" | "EOpVectorTimesScalar" | "EOpVectorTimesMatrix" | "EOpMatrixTimesVector"
-  | "EOpMatrixTimesScalar" | "EOpMatrixTimesMatrix" ->
-      Some Multiply
+  | "EOpMul" | "EOpVectorTimesScalar" | "EOpMatrixTimesScalar" -> Some Multiply
   | "EOpDiv" -> Some Divide
   | "EOpMod" -> Some Modulo
   | "EOpEqual" | "EOpVectorEqual" -> Some Equal
@@ -216,9 +357,7 @@ let binary_op : string -> W.BinaryOperator.t option = function
 let compound_op : string -> W.BinaryOperator.t option = function
   | "EOpAddAssign" -> Some Add
   | "EOpSubAssign" -> Some Subtract
-  | "EOpMulAssign" | "EOpVectorTimesScalarAssign" | "EOpVectorTimesMatrixAssign"
-  | "EOpMatrixTimesScalarAssign" | "EOpMatrixTimesMatrixAssign" ->
-      Some Multiply
+  | "EOpMulAssign" | "EOpVectorTimesScalarAssign" | "EOpMatrixTimesScalarAssign" -> Some Multiply
   | "EOpDivAssign" -> Some Divide
   | "EOpModAssign" -> Some Modulo
   | "EOpAndAssign" -> Some And
@@ -228,6 +367,7 @@ let compound_op : string -> W.BinaryOperator.t option = function
   | "EOpRightShiftAssign" -> Some ShiftRight
   | _ -> None
 
+(* Component-wise math functions. *)
 let math_function : string -> W.MathFunction.t option = function
   | "EOpMin" -> Some Min
   | "EOpMax" -> Some Max
@@ -250,9 +390,6 @@ let math_function : string -> W.MathFunction.t option = function
   | "EOpCos" -> Some Cos
   | "EOpTan" -> Some Tan
   | "EOpTanh" -> Some Tanh
-  | "EOpDot" -> Some Dot
-  | "EOpLength" -> Some Length
-  | "EOpNormalize" -> Some Normalize
   | "EOpFma" -> Some Fma
   | "EOpMix" -> Some Mix
   | "EOpStep" -> Some Step
@@ -260,203 +397,549 @@ let math_function : string -> W.MathFunction.t option = function
   | "EOpBitCount" -> Some CountOneBits
   | "EOpFindLSB" -> Some FindLsb
   | "EOpFindMSB" -> Some FindMsb
-  | "EOpBitFieldExtract" -> Some ExtractBits
-  | "EOpBitFieldInsert" -> Some InsertBits
+  | "EOpBitfieldExtract" -> Some ExtractBits
+  | "EOpBitfieldInsert" -> Some InsertBits
   | "EOpBitFieldReverse" -> Some ReverseBits
   | _ -> None
 
+(* Operations that only compute a value (no memory effect, no out
+   parameter); their result is unknown unless modeled above. *)
+let is_pure_op (op : string) : bool =
+  math_function op <> None
+  || List.exists
+       (fun p -> String.starts_with ~prefix:p op)
+       [ "EOpConstruct"; "EOpPack"; "EOpUnpack"; "EOpConv"; "EOpDotPacked" ]
+  || List.mem op
+       [
+         "EOpDot"; "EOpCross"; "EOpLength"; "EOpDistance"; "EOpNormalize"; "EOpFaceForward";
+         "EOpReflect"; "EOpRefract"; "EOpAsin"; "EOpAcos"; "EOpAtan"; "EOpSinh"; "EOpCosh";
+         "EOpAsinh"; "EOpAcosh"; "EOpAtanh"; "EOpRadians"; "EOpDegrees"; "EOpFloatBitsToInt";
+         "EOpFloatBitsToUint"; "EOpIntBitsToFloat"; "EOpUintBitsToFloat"; "EOpAny"; "EOpAll";
+         "EOpIsNan"; "EOpIsInf"; "EOpIsFinite"; "EOpLessThan"; "EOpGreaterThan"; "EOpLessThanEqual";
+         "EOpGreaterThanEqual"; "EOpVectorEqual"; "EOpVectorNotEqual"; "EOpTranspose";
+         "EOpDeterminant"; "EOpMatrixInverse"; "EOpOuterProduct"; "EOpMod"; "EOpLdexp";
+         "EOpCopyObject"; "EOpMatrixTimesVector"; "EOpVectorTimesMatrix"; "EOpMatrixTimesMatrix";
+       ]
+
 let atomic_function : string -> W.AtomicFunction.t option = function
-  | "EOpAtomicAdd" -> Some Add
+  | "EOpAtomicAdd" | "EOpImageAtomicAdd" -> Some Add
   | "EOpAtomicSubtract" -> Some Subtract
-  | "EOpAtomicMin" -> Some Min
-  | "EOpAtomicMax" -> Some Max
-  | "EOpAtomicAnd" -> Some And
-  | "EOpAtomicOr" -> Some InclusiveOr
-  | "EOpAtomicXor" -> Some ExclusiveOr
-  | "EOpAtomicExchange" -> Some (Exchange { compare = None })
+  | "EOpAtomicMin" | "EOpImageAtomicMin" -> Some Min
+  | "EOpAtomicMax" | "EOpImageAtomicMax" -> Some Max
+  | "EOpAtomicAnd" | "EOpImageAtomicAnd" -> Some And
+  | "EOpAtomicOr" | "EOpImageAtomicOr" -> Some InclusiveOr
+  | "EOpAtomicXor" | "EOpImageAtomicXor" -> Some ExclusiveOr
+  | "EOpAtomicExchange" | "EOpImageAtomicExchange" -> Some (Exchange { compare = None })
   | _ -> None
 
-let is_image_op (op : string) : bool =
-  List.exists
-    (fun p -> String.starts_with ~prefix:p op)
-    [ "EOpImage"; "EOpTexture"; "EOpSparse"; "EOpSubpass"; "EOpFragment" ]
+let is_subgroup_op (op : string) : bool = String.starts_with ~prefix:"EOpSubgroup" op
 
-let unknown (args : W.Expression.t list) : W.Expression.t =
-  (* Any math function except Min and Max is an unknown value to W_to_imp;
-     the reads in [args] are kept. *)
-  Math { fun_ = Abs; args }
+(* ---- Places ---- *)
 
-let rec pointer (ctx : ctx) (f : func) (e : G.node) : W.Expression.t =
+(* A location in memory. Every access to a memory global carries exactly
+   [dims] indices, the global's array dimensions (or one for a one-cell
+   array): a component of an element stands for the whole element, a missing
+   index is unknown, and an index inside an element is dropped. *)
+type mem = {
+  base : string;
+  base_ty : W.Type.t;
+  dims : int;
+  indices : W.Expression.t list;
+  mty : G.Type.t;  (** the type at this location *)
+  mloc : Location.t;
+}
+
+type place =
+  | Local of W.Expression.t list  (** writable scalar leaves *)
+  | Fixed of W.Expression.t list  (** read-only leaves: uniforms, built-ins *)
+  | Mems of mem list
+  | Dyn of (W.Expression.t * W.Expression.t list) list
+      (** an element of a split local chosen at run time: (index matches, leaves) *)
+  | Opaque  (** a local too large to split *)
+
+let access ?(loc = Location.empty) (base : W.Expression.t) (index : W.Expression.t) : W.Expression.t =
+  Access { base; index; location = loc }
+
+let mem_pointer (m : mem) : W.Expression.t =
+  let rec fit k l =
+    if k = 0 then [] else match l with x :: rest -> x :: fit (k - 1) rest | [] -> unknown [] :: fit (k - 1) []
+  in
+  List.fold_left (fun e i -> access ~loc:m.mloc e i) (ident m.base m.base_ty) (fit m.dims m.indices)
+
+let mem_global ~(base : string) ~(base_ty : W.Type.t) ~(dims : int) ~(indices : W.Expression.t list)
+    ~(mty : G.Type.t) ~(loc : Location.t) : mem =
+  { base; base_ty; dims; indices; mty; mloc = loc }
+
+let rec value_of_place (ctx : ctx) (f : func) (loc : Location.t) (p : place) : split =
+  match p with
+  | Local l ->
+      settle f l;
+      Leaves l
+  | Fixed l -> Leaves l
+  | Mems [ m ] when G.Type.is_scalar m.mty -> Leaves [ Load (mem_pointer m) ]
+  | Mems [ m ] -> (
+      (* One read of the element; its components are unknown. *)
+      let v = fresh ctx "read" in
+      declare_local f v W.Type.f32;
+      emit f (Store { pointer = var_ident ~kind:W.IdentKind.LocalVariable v W.Type.f32; value = Load (mem_pointer m) });
+      match leaves m.mty with ls -> Leaves (List.map (fun _ -> unknown []) ls) | exception Too_big -> Big)
+  | Mems ms ->
+      Leaves (List.concat_map (fun m -> match value_of_place ctx f loc (Mems [ m ]) with Leaves l -> l | Big -> [ unknown [] ]) ms)
+  | Dyn cases -> (
+      List.iter (fun (_, l) -> settle f l) cases;
+      match List.rev cases with
+      | [] -> Big
+      | (_, last) :: rest ->
+          Leaves
+            (List.mapi
+               (fun j d ->
+                 List.fold_left
+                   (fun acc (cond, l) -> W.Expression.Select { condition = cond; accept = List.nth l j; reject = acc })
+                   d rest)
+               last))
+  | Opaque -> Big
+
+let leaves_of (loc : Location.t) (v : split) : W.Expression.t list =
+  match v with Leaves l -> l | Big -> unsupported loc "value too large to split"
+
+let rec pointer_place (ctx : ctx) (f : func) (e : G.node) : place =
   match e with
-  | Symbol { id; name; ty; loc; _ } -> (
-      match Hashtbl.find_opt ctx.globals id with
-      | Some (Memory { name; scalar }) ->
-          let t = Types.tr ~loc ty in
-          if scalar then Access { base = ident name (Types.one t); index = Literal (I32 0); location = loc }
-          else ident name t
-      | Some Image -> unsupported loc "image variable"
-      | Some (Block _) -> unsupported loc ("whole block " ^ name)
-      | Some (Parameter _) -> unsupported loc ("store to constant " ^ name)
-      | None -> (
-          match Hashtbl.find_opt f.params id with
-          | Some v -> var_ident ~kind:(W.IdentKind.FunctionArgument None) v (Types.tr ~loc ty)
-          | None ->
-              let t = Types.tr ~loc ty in
-              var_ident ~kind:W.IdentKind.LocalVariable (local f ~id ~name ~loc t) t))
-  | Binary { op = "EOpIndexDirectStruct"; left = Symbol { id; loc = sloc; _ }; right; loc; _ }
-    when (match Hashtbl.find_opt ctx.globals id with Some (Block _) -> true | _ -> false) -> (
-      match (Hashtbl.find ctx.globals id, right) with
-      | Block { prefix; fields }, Constant { values = [ Int k ]; _ } ->
-          let field = List.nth fields k in
-          let name = member_name prefix field.name in
-          let t = Types.tr ~loc:sloc field.ty in
-          if G.Type.is_scalar field.ty then
-            Access { base = ident name (Types.one t); index = Literal (I32 0); location = loc }
-          else ident name t
-      | _ -> unsupported loc "block member")
-  | Binary { op = "EOpIndexDirectStruct"; left; right = Constant { values = [ Int k ]; _ }; loc; _ } ->
-      AccessIndex { base = pointer ctx f left; index = k; location = loc }
-  | Binary { op = "EOpIndexDirect" | "EOpIndexIndirect"; left; right; loc; _ } ->
-      let base = pointer ctx f left in
-      let index = expr ctx f right in
-      Access { base; index; location = loc }
-  | Binary { op = "EOpVectorSwizzle"; left; right = Aggregate { args = [ Constant { values = [ Int k ]; _ } ]; _ }; loc; _ } ->
-      AccessIndex { base = pointer ctx f left; index = k; location = loc }
-  | e -> unsupported (G.loc_of e) "assignment target"
-
-and load (p : W.Expression.t) : W.Expression.t =
-  match p with Ident _ -> p | _ -> Load p
-
-and expr (ctx : ctx) (f : func) (e : G.node) : W.Expression.t =
-  match e with
-  | Constant { ty; values; _ } -> constant ty values
-  | Symbol { ty; values; loc; id; name } -> (
+  | Symbol { id; name; ty; loc; values } -> (
       match ty.qualifier.builtin with
-      | Some b when G.Type.is_scalar ty -> builtin_scalar ctx f loc b
-      | Some b when b = "WorkGroupSize" && values <> [] -> constant ty values
-      | Some b -> unsupported loc ("whole built-in vector " ^ b)
+      | Some b when G.Type.is_scalar ty -> Fixed [ builtin_scalar ctx f loc b ]
+      | Some b -> Fixed (List.init ty.vector (fun k -> builtin_component ctx f loc b k))
       | None -> (
           match Hashtbl.find_opt ctx.globals id with
-          | Some (Parameter n) -> ident n (Types.tr ~loc ty)
-          | _ when values <> [] && Hashtbl.find_opt f.params id = None -> constant ty values
-          | Some (Memory _) | None -> load (pointer ctx f e)
-          | Some Image -> unsupported loc "image variable"
-          | Some (Block _) -> unsupported loc ("whole block " ^ name)))
-  | Binary { op = "EOpIndexDirect" | "EOpVectorSwizzle"; left = Symbol { ty = { qualifier = { builtin = Some b; _ }; _ }; _ }; right; loc; _ } -> (
-      let k =
-        match right with
-        | Constant { values = [ Int k ]; _ } -> Some k
-        | Aggregate { args = [ Constant { values = [ Int k ]; _ } ]; _ } -> Some k
-        | _ -> None
-      in
-      match k with
-      | Some k -> builtin_component ctx f loc b k
-      | None -> unsupported loc ("built-in " ^ b ^ " swizzle"))
-  | Binary { op = "EOpIndexDirectStruct" | "EOpIndexDirect" | "EOpIndexIndirect"; _ }
-  | Binary { op = "EOpVectorSwizzle"; right = Aggregate { args = [ _ ]; _ }; _ } ->
-      load (pointer ctx f e)
-  | Binary { op = "EOpVectorSwizzle"; left; loc; _ } ->
-      unknown [ expr ctx f left ] |> fun e -> ignore loc; e
+          | Some (Memory { name; scalar }) ->
+              let t = Types.tr ~loc ty in
+              if scalar then
+                Mems [ mem_global ~base:name ~base_ty:(Types.one t) ~dims:1 ~indices:[ Literal (I32 0) ] ~mty:ty ~loc ]
+              else Mems [ mem_global ~base:name ~base_ty:t ~dims:(List.length ty.array) ~indices:[] ~mty:ty ~loc ]
+          | Some (Parameter n) -> Fixed [ ident n (Types.tr ~loc ty) ]
+          | Some (Image _) -> unsupported loc ("image " ^ name ^ " outside an image operation")
+          | Some (Buffer_block _) -> unsupported loc ("whole buffer block " ^ name)
+          | Some (Uniform_block { prefix; fields }) ->
+              Fixed (List.concat_map (fun (fld : G.Type.field) -> uniform_leaves (member_name prefix fld.name) fld.ty) fields)
+          | None -> (
+              match Hashtbl.find_opt f.params id with
+              | Some (Leaves l) -> Local l
+              | Some Big -> Opaque
+              | None when values <> [] -> Fixed (constant_leaves loc ty values)
+              | None -> (
+                  match local f ~id ~name ~loc ty with Leaves l -> Local l | Big -> Opaque))))
+  | Binary { op = "EOpIndexDirectStruct"; left = Symbol { id; loc = sloc; _ }; right = Constant { values = [ Int k ]; _ }; loc; _ }
+    when (match Hashtbl.find_opt ctx.globals id with Some (Buffer_block _ | Uniform_block _) -> true | _ -> false) -> (
+      match Hashtbl.find ctx.globals id with
+      | Buffer_block { prefix; fields } ->
+          let fld = List.nth fields k in
+          let name = member_name prefix fld.name in
+          let t = Types.tr ~loc:sloc fld.ty in
+          if G.Type.is_array fld.ty then
+            Mems [ mem_global ~base:name ~base_ty:t ~dims:(List.length fld.ty.array) ~indices:[] ~mty:fld.ty ~loc ]
+          else Mems [ mem_global ~base:name ~base_ty:(Types.one t) ~dims:1 ~indices:[ Literal (I32 0) ] ~mty:fld.ty ~loc ]
+      | Uniform_block { prefix; fields } ->
+          let fld = List.nth fields k in
+          (match uniform_leaves (member_name prefix fld.name) fld.ty with
+          | [] -> Opaque
+          | l -> Fixed l)
+      | _ -> assert false)
+  | Binary { op = "EOpIndexDirectStruct" | "EOpIndexDirect"; left; right = Constant { values = [ Int k ]; _ }; loc; _ } ->
+      select loc (pointer_place ctx f left) (Option.get (G.type_of left)) k
+  | Binary { op = "EOpIndexIndirect"; left; right; loc; _ } -> (
+      let base = pointer_place ctx f left in
+      let bty = Option.get (G.type_of left) in
+      match base with
+      | Mems [ m ] when G.Type.is_array bty ->
+          let i = scalar ctx f right in
+          Mems [ { m with indices = m.indices @ [ i ]; mty = G.Type.element bty } ]
+      | Mems [ m ] ->
+          (* A run-time component of an element: the whole element. *)
+          ignore (scalar ctx f right);
+          Mems [ { m with mty = scalar_type bty } ]
+      | Opaque ->
+          ignore (scalar ctx f right);
+          Opaque
+      | Local _ | Fixed _ | Dyn _ -> (
+          (* One case per element the index can pick; an element picked at
+             run time already multiplies its cases. *)
+          let i = scalar ctx f right in
+          let n = match bty.array with n :: _ -> n | [] -> (match bty.matrix with Some (c, _) -> c | None -> bty.vector) in
+          let cases_of (outer : W.Expression.t option) (l : W.Expression.t list) =
+            List.init n (fun k ->
+                let offset, count, _ = child_range loc bty k in
+                let eq : W.Expression.t = Binary { op = Equal; left = i; right = Literal (I32 k) } in
+                let cond : W.Expression.t =
+                  match outer with None -> eq | Some c -> Binary { op = LogicalAnd; left = c; right = eq }
+                in
+                (cond, sub l offset count))
+          in
+          let cases =
+            match base with
+            | Local l | Fixed l -> cases_of None l
+            | Dyn cs -> List.concat_map (fun (c, l) -> cases_of (Some c) l) cs
+            | _ -> []
+          in
+          if List.length cases > 256 then
+            match base with Fixed _ -> Fixed (match unknown_value loc (G.Type.element bty) [ i ] with Leaves l -> l | Big -> []) | _ -> Opaque
+          else match base with Fixed _ -> Fixed (leaves_of loc (value_of_place ctx f loc (Dyn cases))) | _ -> Dyn cases)
+      | Mems _ -> unsupported loc "run-time index into a swizzle")
+  | Binary { op = "EOpVectorSwizzle"; left; right = Aggregate { args; _ }; loc; _ } ->
+      let base = pointer_place ctx f left in
+      let bty = Option.get (G.type_of left) in
+      let ks = List.map (function G.Constant { values = [ Int k ]; _ } -> k | _ -> unsupported loc "swizzle") args in
+      let parts = List.map (fun k -> select loc base bty k) ks in
+      (match parts with
+      | [ p ] -> p
+      | _ ->
+          let all f' = List.for_all f' parts in
+          if all (function Local _ -> true | _ -> false) then
+            Local (List.concat_map (function Local l -> l | _ -> []) parts)
+          else if all (function Mems _ -> true | _ -> false) then
+            Mems (List.concat_map (function Mems m -> m | _ -> []) parts)
+          else
+            Fixed (List.concat_map (fun p -> leaves_of loc (value_of_place ctx f loc p)) parts))
+  | Constant { ty; values; loc } -> Fixed (constant_leaves loc ty values)
+  | e -> (
+      (* Any other expression indexed or swizzled is a value: f()[k],
+         (a + b).x. Storing to it fails as a read-only value. *)
+      match value ctx f e with Leaves l -> Fixed l | Big -> Opaque)
+
+and select (loc : Location.t) (base : place) (bty : G.Type.t) (k : int) : place =
+  match base with
+  | Local l | Fixed l -> (
+      match child_range loc bty k with
+      | exception Too_big -> unsupported loc "component of a large value"
+      | offset, count, _ -> (
+          let l' = sub l offset count in
+          match base with Local _ -> Local l' | _ -> Fixed l'))
+  | Mems [ m ] ->
+      if G.Type.is_array bty then Mems [ { m with indices = m.indices @ [ Literal (I32 k) ]; mty = G.Type.element bty } ]
+      else
+        let _, _, cty = child_range loc bty k in
+        Mems [ { m with mty = cty } ]
+  | Dyn cases ->
+      let offset, count, _ = child_range loc bty k in
+      Dyn (List.map (fun (cond, l) -> (cond, sub l offset count)) cases)
+  | Opaque -> Opaque
+  | Mems _ -> unsupported loc "component of a swizzle"
+
+and uniform_leaves (name : string) (ty : G.Type.t) : W.Expression.t list =
+  match leaves ty with
+  | ls -> List.map (fun l -> ident (name ^ l.suffix) (Types.tr l.lty)) ls
+  | exception Too_big -> []
+
+and constant_leaves (loc : Location.t) (ty : G.Type.t) (values : G.value list) : W.Expression.t list =
+  let ls = try leaves ty with Too_big -> unsupported loc "large constant" in
+  match values with
+  | [ v ] -> List.map (fun l -> literal l.lty v) ls
+  | _ when List.length values = List.length ls -> List.map2 (fun l v -> literal l.lty v) ls values
+  | _ -> unsupported loc "constant shape"
+
+and value (ctx : ctx) (f : func) (e : G.node) : split =
+  match e with
+  | Constant { ty; values; loc } -> Leaves (constant_leaves loc ty values)
+  | Symbol _ | Binary { op = "EOpIndexDirectStruct" | "EOpIndexDirect" | "EOpIndexIndirect" | "EOpVectorSwizzle"; _ } ->
+      value_of_place ctx f (G.loc_of e) (pointer_place ctx f e)
   | Binary { op; left; right; loc; _ } when compound_op op <> None || op = "EOpAssign" ->
       assign ctx f ~op ~left ~right ~loc;
-      load (pointer ctx f left)
-  | Binary { op; left; right; loc; _ } -> (
+      value_of_place ctx f loc (pointer_place ctx f left)
+  | Binary { op = "EOpComma"; left; right; _ } ->
+      statement_effects ctx f left;
+      value ctx f right
+  | Binary { op; left; right; ty; loc } -> (
       match binary_op op with
-      | Some op -> Binary { op; left = expr ctx f left; right = expr ctx f right }
-      | None ->
-          if op = "EOpComma" then (
-            statement_effects ctx f left;
-            expr ctx f right)
-          else unsupported loc op)
+      | Some bop ->
+          let a = leaves_of loc (value ctx f left) and b = leaves_of loc (value ctx f right) in
+          let pairs = broadcast loc a b in
+          let parts = List.map (fun (x, y) -> W.Expression.Binary { op = bop; left = x; right = y }) pairs in
+          let n = try leaf_count ty with Too_big -> 1 in
+          if n = 1 && List.length parts > 1 then
+            (* == and != on vectors compare every component. *)
+            let join : W.BinaryOperator.t = if bop = NotEqual then LogicalOr else LogicalAnd in
+            Leaves [ List.fold_left (fun acc p -> W.Expression.Binary { op = join; left = acc; right = p }) (List.hd parts) (List.tl parts) ]
+          else Leaves parts
+      | None when is_pure_op op ->
+          let args = leaves_of loc (value ctx f left) @ leaves_of loc (value ctx f right) in
+          unknown_value loc ty args
+      | None -> unsupported loc ("operation " ^ op))
   | Unary { op; operand; ty; loc } -> (
+      let comp (u : W.UnaryOperator.t) = Leaves (List.map (fun x -> W.Expression.Unary { op = u; expr = x }) (leaves_of loc (value ctx f operand))) in
       match op with
-      | "EOpNegative" -> Unary { op = Negate; expr = expr ctx f operand }
-      | "EOpLogicalNot" | "EOpVectorLogicalNot" -> Unary { op = LogicalNot; expr = expr ctx f operand }
-      | "EOpBitwiseNot" -> Unary { op = BitwiseNot; expr = expr ctx f operand }
-      | "EOpConvNumeric" -> (
-          let inner = expr ctx f operand in
-          match Types.scalar ty.basic with
-          | Some s -> As { expr = inner; kind = s.kind; convert = Some s.width }
-          | None -> inner)
-      | "EOpCopyObject" -> expr ctx f operand
+      | "EOpNegative" -> comp Negate
+      | "EOpLogicalNot" | "EOpVectorLogicalNot" -> comp LogicalNot
+      | "EOpBitwiseNot" -> comp BitwiseNot
+      | "EOpConvNumeric" -> Leaves (List.map (convert ty) (leaves_of loc (value ctx f operand)))
+      | "EOpCopyObject" -> value ctx f operand
       | "EOpPreIncrement" | "EOpPreDecrement" ->
           increment ctx f ~op ~operand ~loc;
-          load (pointer ctx f operand)
+          value_of_place ctx f loc (pointer_place ctx f operand)
       | "EOpPostIncrement" | "EOpPostDecrement" ->
-          let p = pointer ctx f operand in
-          let t = Types.tr ~loc ty in
-          let old = fresh ctx "old" in
-          declare_local f old t;
-          emit f (Store { pointer = var_ident ~kind:W.IdentKind.LocalVariable old t; value = load p });
-          increment ctx f ~op ~operand ~loc;
-          var_ident ~kind:W.IdentKind.LocalVariable old t
-      | _ -> unknown [ expr ctx f operand ])
-  | Selection { cond; then_ = Some a; else_ = Some b; _ } ->
-      Select { condition = expr ctx f cond; accept = expr ctx f a; reject = expr ctx f b }
-  | Aggregate { op = "EOpFunctionCall"; name = Some name; args; ty; loc; user_defined = true } ->
-      let arguments = List.map (expr ctx f) args in
-      let function_ = Option.value ~default:name (Hashtbl.find_opt ctx.functions name) in
-      if ty.basic = "void" then (
-        emit f (Call { function_; arguments; result = None });
-        unknown [])
-      else
-        let t = Types.tr ~loc ty in
-        let v = fresh ctx "call" in
-        let r : W.Ident.t = { var = v; ty = t; kind = CallResult } in
-        emit f (Call { function_; arguments; result = Some r });
-        Ident r
-  | Aggregate { op; args; ty; loc; _ } when String.starts_with ~prefix:"EOpConstruct" op -> (
-      let components = List.map (expr ctx f) args in
-      match (components, G.Type.is_scalar ty, Types.scalar ty.basic) with
-      | [ c ], true, Some s -> As { expr = c; kind = s.kind; convert = Some s.width }
-      | _ -> Compose { ty = Types.tr ~loc ty; components })
-  | Aggregate { op; args; ty; loc; _ } when atomic_function op <> None || op = "EOpAtomicCompSwap" -> (
-      match args with
-      | mem :: rest ->
-          let p = pointer ctx f mem in
-          let fun_, value =
-            match (op, rest) with
-            | "EOpAtomicCompSwap", [ cmp; v ] ->
-                (W.AtomicFunction.Exchange { compare = Some (expr ctx f cmp) }, expr ctx f v)
-            | _, v :: _ -> (Option.get (atomic_function op), expr ctx f v)
-            | _ -> unsupported loc op
+          let old = leaves_of loc (value_of_place ctx f loc (pointer_place ctx f operand)) in
+          let saved =
+            List.map
+              (fun x ->
+                let t = Types.tr ~loc (scalar_type ty) in
+                let v = fresh ctx "old" in
+                declare_local f v t;
+                let i = var_ident ~kind:W.IdentKind.LocalVariable v t in
+                emit f (Store { pointer = i; value = x });
+                i)
+              old
           in
-          let t = Types.tr ~loc ty in
-          let r : W.Ident.t = { var = fresh ctx "atomic"; ty = t; kind = AtomicResult { comparison = false } } in
-          emit f (Atomic { pointer = p; fun_; value; result = Some r; location = loc });
-          Ident r
-      | [] -> unsupported loc op)
+          increment ctx f ~op ~operand ~loc;
+          Leaves saved
+      | _ when is_pure_op op -> unknown_value loc ty (leaves_of loc (value ctx f operand))
+      | _ -> unsupported loc ("operation " ^ op))
+  | Selection { cond; then_ = Some a; else_ = Some b; loc; _ } ->
+      let c = scalar ctx f cond in
+      let x = leaves_of loc (value ctx f a) and y = leaves_of loc (value ctx f b) in
+      Leaves (List.map2 (fun accept reject -> W.Expression.Select { condition = c; accept; reject }) x y)
+  | Aggregate { op = "EOpFunctionCall"; name = Some name; args; ty; loc; user_defined = true } -> call ctx f ~name ~args ~ty ~loc
+  | Aggregate { op; args; ty; loc; _ } when String.starts_with ~prefix:"EOpConstruct" op ->
+      let target = try leaves ty with Too_big -> unsupported loc "large constructor" in
+      let given = List.concat_map (fun a -> leaves_of loc (value ctx f a)) args in
+      let n = List.length target in
+      let given =
+        match given with
+        | [ x ] when n > 1 && ty.fields = [] && ty.matrix = None -> List.init n (fun _ -> x)
+        | _ when ty.matrix <> None && List.length given <> n -> List.init n (fun _ -> unknown given)
+        | _ -> given
+      in
+      if List.length given < n then unsupported loc "constructor arity"
+      else if ty.fields <> [] then Leaves (sub given 0 n)
+      else Leaves (List.map2 (fun l x -> convert l.lty x) target (sub given 0 n))
+  | Aggregate { op; args; ty; loc; _ } when atomic_function op <> None || op = "EOpAtomicCompSwap" || op = "EOpImageAtomicCompSwap" ->
+      Leaves [ atomic ctx f ~op ~args ~ty ~loc ]
   | Aggregate { op = "EOpArrayLength"; args = [ a ]; loc; _ } -> (
-      match pointer ctx f a with
-      | Ident _ as i -> ArrayLength i
+      match pointer_place ctx f a with
+      | Mems [ { indices = []; base; base_ty; _ } ] -> Leaves [ ArrayLength (ident base base_ty) ]
       | _ -> unsupported loc "length() of a non-variable array")
-  | Aggregate { op; loc; _ } when is_image_op op -> unsupported loc ("image operation " ^ op)
-  | Aggregate { op; args; _ } -> (
-      let args = List.map (expr ctx f) args in
-      match math_function op with
-      | Some fun_ -> Math { fun_; args }
-      | None -> unknown args)
+  | Aggregate { op = "EOpTextureFetch" | "EOpImageLoad"; args = img :: coord :: _; ty; loc; _ } ->
+      let m = image_location ctx f ~img ~coord ~loc ~exact:true ~ty in
+      value_of_place ctx f loc (Mems [ m ])
+  | Aggregate { op; args = img :: coord :: _; ty; loc; _ }
+    when (String.starts_with ~prefix:"EOpTexture" op || String.starts_with ~prefix:"EOpImageLoad" op)
+         && not (List.mem op [ "EOpTextureQuerySize"; "EOpTextureQueryLevels"; "EOpTextureQuerySamples"; "EOpTextureQueryLod" ]) ->
+      (* Sampling and offset fetches read at a coordinate we do not track. *)
+      let m = image_location ctx f ~img ~coord ~loc ~exact:false ~ty in
+      value_of_place ctx f loc (Mems [ m ])
+  | Aggregate { op = "EOpTextureQuerySize" | "EOpTextureQueryLevels" | "EOpTextureQuerySamples" | "EOpImageQuerySize" | "EOpImageQuerySamples"; ty; loc; _ } ->
+      unknown_value loc ty []
+  | Aggregate { op; args; ty; loc; _ } when is_subgroup_op op ->
+      unknown_value loc ty (List.concat_map (fun a -> match value ctx f a with Leaves l -> l | Big -> []) args)
+  | Aggregate { op; args; ty; loc; _ } when op = "EOpAny" || op = "EOpAll" ->
+      let l = List.concat_map (fun a -> leaves_of loc (value ctx f a)) args in
+      let join : W.BinaryOperator.t = if op = "EOpAny" then LogicalOr else LogicalAnd in
+      ignore ty;
+      Leaves [ List.fold_left (fun acc p -> W.Expression.Binary { op = join; left = acc; right = p }) (List.hd l) (List.tl l) ]
+  | Aggregate { op = ("EOpMin" | "EOpMax") as op; args; ty; loc; _ } ->
+      (* W_to_imp models min and max; other math functions are unknown. *)
+      let n = try leaf_count ty with Too_big -> 1 in
+      let argv = List.map (fun a -> leaves_of loc (value ctx f a)) args in
+      let fun_ : W.MathFunction.t = if op = "EOpMin" then Min else Max in
+      Leaves
+        (List.init n (fun j ->
+             W.Expression.Math { fun_; args = List.map (fun l -> match l with [ x ] -> x | _ -> List.nth l j) argv }))
+  | Aggregate { op = "EOpComma"; args; loc; _ } -> (
+      match List.rev args with
+      | last :: rest ->
+          List.iter (statement_effects ctx f) (List.rev rest);
+          value ctx f last
+      | [] -> unsupported loc "empty comma expression")
+  | Aggregate { op; args; ty; loc; _ } when is_pure_op op ->
+      unknown_value loc ty (List.concat_map (fun a -> leaves_of loc (value ctx f a)) args)
+  | Aggregate { op; loc; _ } -> unsupported loc ("operation " ^ op)
   | Selection { loc; _ } | Loop { loc; _ } | Branch { loc; _ } | Switch { loc; _ } | Unknown loc ->
       unsupported loc "statement in expression position"
 
-and assign (ctx : ctx) (f : func) ~(op : string) ~(left : G.node) ~(right : G.node) ~loc : unit =
-  let value = expr ctx f right in
-  let p = pointer ctx f left in
-  let value =
-    match compound_op op with
-    | Some op -> W.Expression.Binary { op; left = load p; right = value }
-    | None -> value
+and scalar (ctx : ctx) (f : func) (e : G.node) : W.Expression.t =
+  match value ctx f e with
+  | Leaves [ x ] -> x
+  | Leaves _ -> unsupported (G.loc_of e) "composite value where a scalar is expected"
+  | Big -> unknown []
+
+and unknown_value (loc : Location.t) (ty : G.Type.t) (args : W.Expression.t list) : split =
+  match leaves ty with
+  | ls -> Leaves (List.map (fun l -> unknown ~ty:(Types.tr ~loc l.lty) args) ls)
+  | exception Too_big -> Big
+
+and convert (ty : G.Type.t) (x : W.Expression.t) : W.Expression.t =
+  match Types.scalar ty.basic with
+  | Some s -> As { expr = x; kind = s.kind; convert = Some s.width }
+  | None -> x
+
+and broadcast (loc : Location.t) (a : W.Expression.t list) (b : W.Expression.t list) :
+    (W.Expression.t * W.Expression.t) list =
+  match (a, b) with
+  | [ x ], l -> List.map (fun y -> (x, y)) l
+  | l, [ y ] -> List.map (fun x -> (x, y)) l
+  | _ when List.length a = List.length b -> List.combine a b
+  | _ -> unsupported loc "operands of different sizes"
+
+and image_location (ctx : ctx) (f : func) ~(img : G.node) ~(coord : G.node) ~loc ~(exact : bool)
+    ~(ty : G.Type.t) : mem =
+  match img with
+  | Symbol { id; name; _ } -> (
+      match Hashtbl.find_opt ctx.globals id with
+      | Some (Image { name; rank; base_ty }) ->
+          let coords = leaves_of loc (value ctx f coord) in
+          let coords = if exact then coords else List.map (fun c -> unknown [ c ]) coords in
+          mem_global ~base:name ~base_ty ~dims:rank ~indices:coords ~mty:ty ~loc
+      | _ -> unsupported loc ("image operation on " ^ name))
+  | e -> unsupported (G.loc_of e) "image expression"
+
+and atomic (ctx : ctx) (f : func) ~(op : string) ~(args : G.node list) ~(ty : G.Type.t) ~loc : W.Expression.t =
+  let image = String.starts_with ~prefix:"EOpImage" op in
+  let p, rest =
+    match (image, args) with
+    | true, img :: coord :: rest -> (mem_pointer (image_location ctx f ~img ~coord ~loc ~exact:true ~ty), rest)
+    | false, mem :: rest -> (
+        match pointer_place ctx f mem with
+        | Mems [ m ] -> (mem_pointer m, rest)
+        | _ -> unsupported loc "atomic on a non-memory location")
+    | _ -> unsupported loc op
   in
-  ignore loc;
-  emit f (Store { pointer = p; value })
+  let fun_, v =
+    match (op, rest) with
+    | ("EOpAtomicCompSwap" | "EOpImageAtomicCompSwap"), cmp :: v :: _ ->
+        (W.AtomicFunction.Exchange { compare = Some (scalar ctx f cmp) }, scalar ctx f v)
+    | _, v :: _ -> (Option.get (atomic_function op), scalar ctx f v)
+    | _ -> unsupported loc op
+  in
+  let t = Types.tr ~loc ty in
+  let r : W.Ident.t = { var = fresh ctx "atomic"; ty = t; kind = AtomicResult { comparison = false } } in
+  emit f (Atomic { pointer = p; fun_; value = v; result = Some r; location = loc });
+  Ident r
+
+and call (ctx : ctx) (f : func) ~(name : string) ~(args : G.node list) ~(ty : G.Type.t) ~loc : split =
+  let info =
+    match Hashtbl.find_opt ctx.functions name with
+    | Some i -> i
+    | None -> unsupported loc ("call to undefined function " ^ name)
+  in
+  (* Arguments, split into the leaves of the callee's parameters; a value
+     that cannot be split passes that many unknowns. *)
+  let places = List.map (fun a -> match pointer_place ctx f a with p -> Some p | exception Unsupported _ -> None) args in
+  let expected (i : int) : int =
+    match List.nth_opt info.param_types i with
+    | Some t -> (try leaf_count t with Too_big -> 1)
+    | None -> 1
+  in
+  let arguments =
+    List.concat
+      (List.mapi
+         (fun i (a, p) ->
+           let v = match p with Some p -> value_of_place ctx f loc p | None -> value ctx f a in
+           let n = expected i in
+           match v with
+           | Leaves l when List.length l = n -> l
+           | Leaves l -> List.init n (fun _ -> unknown l)
+           | Big -> List.init n (fun _ -> unknown []))
+         (List.combine args places))
+  in
+  let result =
+    if ty.basic = "void" then (
+      emit f (Call { function_ = info.kernel; arguments; result = None });
+      Big)
+    else if info.split_result then
+      Leaves
+        (List.mapi
+           (fun k l ->
+             let t = Types.tr ~loc l.lty in
+             let r : W.Ident.t = { var = fresh ctx "call"; ty = t; kind = CallResult } in
+             emit f (Call { function_ = info.kernel ^ "@" ^ string_of_int k; arguments; result = Some r });
+             W.Expression.Ident r)
+           (leaves info.result))
+    else
+      let t = Types.tr ~loc ty in
+      let r : W.Ident.t = { var = fresh ctx "call"; ty = t; kind = CallResult } in
+      emit f (Call { function_ = info.kernel; arguments; result = Some r });
+      Leaves [ Ident r ]
+  in
+  (* An out or inout argument may change: it gets an unknown value. *)
+  List.iteri
+    (fun i p ->
+      match (List.nth_opt info.param_storage i, p) with
+      | Some ("out" | "inout"), Some p -> store f loc p Big
+      | Some ("out" | "inout"), None -> unsupported loc "out argument that is not a variable"
+      | _ -> ())
+    places;
+  result
+
+and store (f : func) (loc : Location.t) (p : place) (v : split) : unit =
+  match (p, v) with
+  | Local l, Leaves vs ->
+      List.iter2
+        (fun pointer value ->
+          match pointer with
+          | W.Expression.Ident { var; ty; _ } when f.depth = 0 && is_pending f var ->
+              f.pending <- List.filter (fun (d : W.LocalDeclaration.t) -> not (Variable.equal d.var var)) f.pending;
+              emit f (Let { var; ty; value })
+          | _ ->
+              settle f [ pointer ];
+              emit f (Store { pointer; value }))
+        l (broadcast_to loc (List.length l) vs)
+  | Local l, Big ->
+      settle f l;
+      List.iter (fun pointer -> emit f (Store { pointer; value = unknown [] })) l
+  | Mems [ m ], Leaves vs ->
+      let value : W.Expression.t =
+        match vs with [ x ] when G.Type.is_scalar m.mty -> x | _ -> Compose { ty = Types.tr ~loc m.mty; components = vs }
+      in
+      emit f (Store { pointer = mem_pointer m; value })
+  | Mems [ m ], Big -> emit f (Store { pointer = mem_pointer m; value = unknown [] })
+  | Mems ms, Leaves vs when List.length ms = List.length vs ->
+      List.iter2 (fun m x -> emit f (Store { pointer = mem_pointer m; value = x })) ms vs
+  | Dyn cases, Leaves vs ->
+      List.iter (fun (_, l) -> settle f l) cases;
+      List.iter
+        (fun (cond, l) ->
+          List.iter2
+            (fun pointer x -> emit f (Store { pointer; value = Select { condition = cond; accept = x; reject = pointer } }))
+            l (broadcast_to loc (List.length l) vs))
+        cases
+  | Dyn cases, Big ->
+      List.iter (fun (_, l) -> settle f l) cases;
+      List.iter
+        (fun (cond, l) ->
+          List.iter
+            (fun pointer -> emit f (Store { pointer; value = Select { condition = cond; accept = unknown []; reject = pointer } }))
+            l)
+        cases
+  | Mems ms, Big -> List.iter (fun m -> emit f (Store { pointer = mem_pointer m; value = unknown [] })) ms
+  | Opaque, _ -> ()
+  | Fixed _, _ -> unsupported loc "assignment to a read-only value"
+  | _ -> unsupported loc "assignment shape"
+
+and broadcast_to (loc : Location.t) (n : int) (vs : W.Expression.t list) : W.Expression.t list =
+  match vs with
+  | [ x ] when n > 1 -> List.init n (fun _ -> x)
+  | _ when List.length vs = n -> vs
+  | _ -> unsupported loc "assignment of a different size"
+
+and assign (ctx : ctx) (f : func) ~(op : string) ~(left : G.node) ~(right : G.node) ~loc : unit =
+  let v = value ctx f right in
+  let p = pointer_place ctx f left in
+  let v =
+    match compound_op op with
+    | None -> v
+    | Some bop -> (
+        match (value_of_place ctx f loc p, v) with
+        | Leaves cur, Leaves rhs ->
+            Leaves (List.map (fun (x, y) -> W.Expression.Binary { op = bop; left = x; right = y }) (broadcast loc cur rhs))
+        | _ -> Big)
+  in
+  store f loc p v
 
 and increment (ctx : ctx) (f : func) ~(op : string) ~(operand : G.node) ~loc : unit =
-  let p = pointer ctx f operand in
-  let op : W.BinaryOperator.t =
+  let p = pointer_place ctx f operand in
+  let bop : W.BinaryOperator.t =
     if op = "EOpPreIncrement" || op = "EOpPostIncrement" then Add else Subtract
   in
-  ignore loc;
-  emit f (Store { pointer = p; value = Binary { op; left = load p; right = Literal (I32 1) } })
+  match value_of_place ctx f loc p with
+  | Leaves cur ->
+      store f loc p (Leaves (List.map (fun x -> W.Expression.Binary { op = bop; left = x; right = Literal (I32 1) }) cur))
+  | Big -> store f loc p Big
 
 (* Evaluate [e] for its effects (hoisted statements); the value is dropped. *)
 and statement_effects (ctx : ctx) (f : func) (e : G.node) : unit =
@@ -465,7 +948,13 @@ and statement_effects (ctx : ctx) (f : func) (e : G.node) : unit =
       assign ctx f ~op ~left ~right ~loc
   | Unary { op = ("EOpPreIncrement" | "EOpPostIncrement" | "EOpPreDecrement" | "EOpPostDecrement") as op; operand; loc; _ } ->
       increment ctx f ~op ~operand ~loc
-  | _ -> ignore (expr ctx f e)
+  | Aggregate { op = "EOpImageStore"; args = img :: coord :: data :: _; loc; _ } ->
+      let ty = Option.get (G.type_of data) in
+      let m = image_location ctx f ~img ~coord ~loc ~exact:true ~ty in
+      store f loc (Mems [ m ]) (value ctx f data)
+  | Aggregate { op; loc; _ } when String.starts_with ~prefix:"EOpImageStore" op || String.starts_with ~prefix:"EOpCooperativeMatrix" op ->
+      unsupported loc ("operation " ^ op)
+  | _ -> ignore (value ctx f e)
 
 let barrier : W.Statement.t = Barrier { storage = false; work_group = true; sub_group = false }
 
@@ -477,18 +966,21 @@ and stmt (ctx : ctx) (f : func) (e : G.node) : W.Statement.t list =
   | Aggregate { op = "EOpSequence" | "EOpScope"; args; _ } -> List.concat_map (stmt ctx f) args
   | Aggregate { op = "EOpBarrier"; _ } -> flush f @ [ barrier ]
   | Aggregate { op; _ }
-    when op = "EOpMemoryBarrier" || op = "EOpGroupMemoryBarrier"
+    when op = "EOpGroupMemoryBarrier"
          || String.starts_with ~prefix:"EOpMemoryBarrier" op
          || String.starts_with ~prefix:"EOpSubgroupBarrier" op
          || String.starts_with ~prefix:"EOpSubgroupMemoryBarrier" op ->
       flush f
   | Selection { ty = { basic = "void"; _ }; cond; then_; else_; _ } ->
-      let condition = expr ctx f cond in
+      let condition = scalar ctx f cond in
       let pre = flush f in
-      let accept = stmts ctx f then_ in
-      let reject = stmts ctx f else_ in
+      let accept = nested f (fun () -> stmts ctx f then_) in
+      let reject = nested f (fun () -> stmts ctx f else_) in
       pre @ [ If { condition; accept; reject } ]
   | Loop { test_first; cond; body; incr; _ } ->
+      (* A do-while runs its body once before the first test. *)
+      let first = if test_first then [] else stmts ctx f body in
+      nested f @@ fun () ->
       let body_stmts = stmts ctx f body in
       let continuing =
         match incr with
@@ -501,7 +993,7 @@ and stmt (ctx : ctx) (f : func) (e : G.node) : W.Statement.t list =
         match cond with
         | None -> [ W.Statement.Loop { body = body_stmts; continuing; break_if = None } ]
         | Some c ->
-            let condition = expr ctx f c in
+            let condition = scalar ctx f c in
             let pre = flush f in
             [
               W.Statement.Loop
@@ -512,13 +1004,14 @@ and stmt (ctx : ctx) (f : func) (e : G.node) : W.Statement.t list =
                 };
             ]
       in
-      (* A do-while runs its body once before the first test. *)
-      if test_first then loop else stmts ctx f body @ loop
+      first @ loop
   | Branch { op = "EOpBreak"; _ } -> [ Break ]
   | Branch { op = "EOpContinue"; _ } -> [ Continue ]
-  | Branch { op = "EOpReturn"; expr = e; _ } ->
-      let e = Option.map (expr ctx f) e in
-      flush f @ [ Return e ]
+  | Branch { op = "EOpReturn"; expr = None; _ } -> flush f @ [ Return None ]
+  | Branch { op = "EOpReturn"; expr = Some e; loc } ->
+      let v = leaves_of loc (value ctx f e) in
+      let r = match (f.return_leaf, v) with Some k, l -> List.nth l k | None, [ x ] -> x | None, _ -> unsupported loc "return of a composite" in
+      flush f @ [ Return (Some r) ]
   | Branch { op = "EOpKill" | "EOpTerminateInvocation" | "EOpDemote"; _ } -> [ Kill ]
   | Branch { op; loc; _ } -> unsupported loc op
   | Switch { cond; body; loc } -> switch ctx f ~cond ~body ~loc
@@ -532,7 +1025,7 @@ and stmt (ctx : ctx) (f : func) (e : G.node) : W.Statement.t list =
    case running into the next until a break. A break nested deeper than the
    end of a case is not supported. *)
 and switch (ctx : ctx) (f : func) ~cond ~body ~loc : W.Statement.t list =
-  let selector = expr ctx f cond in
+  let selector = scalar ctx f cond in
   let pre = flush f in
   (* glslang wraps the statements of each case in a sequence. *)
   let rec flatten : G.node -> G.node list = function
@@ -540,7 +1033,6 @@ and switch (ctx : ctx) (f : func) ~cond ~body ~loc : W.Statement.t list =
     | n -> [ n ]
   in
   let items = match body with Aggregate { op = "EOpSequence"; args; _ } -> args | b -> [ b ] in
-  (* Split into groups: (labels, statements), labels = None for default. *)
   let groups =
     List.fold_left
       (fun acc item ->
@@ -566,7 +1058,6 @@ and switch (ctx : ctx) (f : func) ~cond ~body ~loc : W.Statement.t list =
         Option.fold ~none:false ~some:nested_break then_ || Option.fold ~none:false ~some:nested_break else_
     | _ -> false
   in
-  (* The statements a case runs: its own and the following ones up to a break. *)
   let rec runs = function
     | [] -> []
     | (_, body) :: rest -> if ends_with_break body then drop_break body else body @ runs rest
@@ -575,8 +1066,9 @@ and switch (ctx : ctx) (f : func) ~cond ~body ~loc : W.Statement.t list =
   List.iter
     (fun (_, body) -> if List.exists nested_break body then unsupported loc "break inside a switch case")
     cases;
-  let test (v : G.node) : W.Expression.t = Binary { op = Equal; left = selector; right = expr ctx f v } in
+  let test (v : G.node) : W.Expression.t = Binary { op = Equal; left = selector; right = scalar ctx f v } in
   let default = List.find_opt (fun (labels, _) -> List.mem None labels) cases in
+  nested f @@ fun () ->
   let tail = match default with Some (_, body) -> List.concat_map (stmt ctx f) body | None -> [] in
   let chain =
     List.fold_right
@@ -594,33 +1086,54 @@ and switch (ctx : ctx) (f : func) ~cond ~body ~loc : W.Statement.t list =
   in
   pre @ flush f @ chain
 
+(* ---- Globals and functions ---- *)
+
+let image_rank (s : G.Type.sampler) : int =
+  (match s.dim with "1D" | "Buffer" -> 1 | "2D" | "Rect" | "Subpass" -> 2 | _ -> 3)
+  + if s.arrayed then 1 else 0
+
 let classify_global (ctx : ctx) (e : G.node) : W.Declaration.t list =
   match e with
   | Symbol { id; name; ty; loc; _ } -> (
       let q = ty.qualifier in
       let binding : W.ResourceBinding.t option =
-        match (q.set, q.binding) with
-        | _, Some b -> Some { group = Option.value ~default:0 q.set; binding = b }
-        | _ -> None
+        match q.binding with
+        | Some b -> Some { group = Option.value ~default:0 q.set; binding = b }
+        | None -> None
       in
       match q.storage with
-      | ("buffer" | "uniform") when G.Type.is_block ty ->
+      | "buffer" when G.Type.is_block ty ->
           let prefix = block_prefix name in
-          Hashtbl.replace ctx.globals id (Block { prefix; fields = ty.fields });
-          let space : W.AddressSpace.t =
-            if q.storage = "buffer" then Storage (if q.readonly then ReadOnly else ReadWrite)
-            else if q.push_constant then PushConstant
-            else Uniform
-          in
+          Hashtbl.replace ctx.globals id (Buffer_block { prefix; fields = ty.fields });
+          let space : W.AddressSpace.t = Storage (if q.readonly then ReadOnly else ReadWrite) in
           List.map
             (fun (fld : G.Type.field) : W.Declaration.t ->
               let t = Types.tr ~loc fld.ty in
-              let t = if q.storage = "buffer" && G.Type.is_scalar fld.ty then Types.one t else t in
+              let t = if G.Type.is_array fld.ty then t else Types.one t in
               { name = member_name prefix fld.name; kind = GlobalVariable { space; binding }; ty = t; init = None })
             ty.fields
+      | "uniform" when G.Type.is_block ty ->
+          let prefix = block_prefix name in
+          Hashtbl.replace ctx.globals id (Uniform_block { prefix; fields = ty.fields });
+          let space : W.AddressSpace.t = if q.push_constant then PushConstant else Uniform in
+          List.concat_map
+            (fun (fld : G.Type.field) ->
+              match leaves fld.ty with
+              | exception Too_big -> []
+              | ls ->
+                  List.map
+                    (fun l : W.Declaration.t ->
+                      { name = member_name prefix fld.name ^ l.suffix; kind = GlobalVariable { space; binding };
+                        ty = Types.tr ~loc l.lty; init = None })
+                    ls)
+            ty.fields
       | "uniform" when ty.sampler <> None ->
-          Hashtbl.replace ctx.globals id Image;
-          []
+          let s = Option.get ty.sampler in
+          let rank = image_rank s in
+          let t = List.fold_left (fun t _ -> W.Type.array t) (W.Type.vec 4 W.Scalar.f32) (List.init rank Fun.id) in
+          Hashtbl.replace ctx.globals id (Image { name; rank; base_ty = t });
+          let space : W.AddressSpace.t = Storage (if s.image && not q.readonly then ReadWrite else ReadOnly) in
+          [ { name; kind = GlobalVariable { space; binding }; ty = t; init = None } ]
       | "shared" ->
           let scalar = not (G.Type.is_array ty) in
           Hashtbl.replace ctx.globals id (Memory { name; scalar });
@@ -632,53 +1145,33 @@ let classify_global (ctx : ctx) (e : G.node) : W.Declaration.t list =
       | _ -> [])
   | _ -> []
 
-let function_entry (ctx : ctx) ~(local_size : Dim3.t) (e : G.node) (init : W.Statement.t list) :
-    W.ProgramEntry.t option =
-  match e with
-  | Aggregate { op = "EOpFunction"; name = Some mangled; args; ty; loc; _ } ->
-      let f =
-        { locals = []; local_vars = Hashtbl.create 16; used_names = Hashtbl.create 16;
-          params = Hashtbl.create 8; pre = [] }
-      in
-      let params, body =
-        match args with
-        | Aggregate { op = "EOpParameters"; args = ps; _ } :: rest -> (ps, rest)
-        | rest -> ([], rest)
-      in
-      let arguments =
-        List.filter_map
-          (function
-            | G.Symbol { id; name; ty; loc; _ } ->
-                let v = Variable.make ~name ~location:loc () in
-                Hashtbl.add f.params id v;
-                Hashtbl.add f.used_names name ();
-                Some { W.FunctionArgument.name; ty = Types.tr ~loc ty; binding = None }
-            | _ -> None)
-          params
-      in
-      let body = List.concat_map (stmt ctx f) body in
-      let name = Option.value ~default:mangled (Hashtbl.find_opt ctx.functions mangled) in
-      let result =
-        if ty.basic = "void" then None else Some { W.FunctionResult.ty = Types.tr ~loc ty; binding = None }
-      in
-      if name = "main" then
-        let function_ = { W.Function.name; arguments; result; locals = f.locals; body = init @ body } in
-        Some (EntryPoint { name; function_; workgroup_size = local_size; stage = Compute })
-      else Some (Function { name; arguments; result; locals = f.locals; body })
-  | _ -> None
+let base_name (n : string) : string =
+  match String.index_opt n '(' with Some i -> String.sub n 0 i | None -> n
 
 (* Kernel names: the function name before "(", with a suffix when the name is
-   overloaded. *)
+   overloaded; a function returning a composite is split by leaf. *)
 let name_functions (ctx : ctx) (items : G.node list) : unit =
-  let mangled =
-    List.filter_map (function G.Aggregate { op = "EOpFunction"; name = Some n; _ } -> Some n | _ -> None) items
+  let defs =
+    List.filter_map
+      (function
+        | G.Aggregate { op = "EOpFunction"; name = Some n; ty; args; _ } ->
+            let storage =
+              match args with
+              | Aggregate { op = "EOpParameters"; args = ps; _ } :: _ ->
+                  List.filter_map (function G.Symbol { ty; _ } -> Some ty | _ -> None) ps
+              | _ -> []
+            in
+            Some (n, ty, storage)
+        | _ -> None)
+      items
   in
-  let base n = match String.index_opt n '(' with Some i -> String.sub n 0 i | None -> n in
+  let mangled = List.map (fun (n, _, _) -> n) defs in
   List.iter
-    (fun n ->
-      let b = base n in
-      let same = List.filter (fun m -> base m = b) mangled in
-      let name =
+    (fun (n, (ty : G.Type.t), param_types) ->
+      let param_storage = List.map (fun (t : G.Type.t) -> t.qualifier.storage) param_types in
+      let b = base_name n in
+      let same = List.filter (fun m -> base_name m = b) mangled in
+      let kernel =
         if List.length same = 1 then b
         else
           let rec index i = function
@@ -687,8 +1180,66 @@ let name_functions (ctx : ctx) (items : G.node list) : unit =
           in
           b ^ "__" ^ string_of_int (index 0 same)
       in
-      Hashtbl.replace ctx.functions n name)
-    mangled
+      let split_result = ty.basic <> "void" && (try leaf_count ty > 1 with Too_big -> false) in
+      Hashtbl.replace ctx.functions n { kernel; result = ty; split_result; param_storage; param_types })
+    defs
+
+let function_entries (ctx : ctx) ~(local_size : Dim3.t) (e : G.node) (inits : G.node list) :
+    W.ProgramEntry.t list =
+  match e with
+  | Aggregate { op = "EOpFunction"; name = Some mangled; args; ty; loc; _ } ->
+      let info = Hashtbl.find ctx.functions mangled in
+      let params, body =
+        match args with
+        | Aggregate { op = "EOpParameters"; args = ps; _ } :: rest -> (ps, rest)
+        | rest -> ([], rest)
+      in
+      let build (return_leaf : int option) : W.Function.t =
+        let f = new_func ~return_leaf () in
+        let arguments =
+          List.concat_map
+            (function
+              | G.Symbol { id; name; ty = pty; loc; _ } -> (
+                  Hashtbl.add f.used_names name ();
+                  match leaves pty with
+                  | exception Too_big ->
+                      Hashtbl.add f.params id Big;
+                      [ { W.FunctionArgument.name; ty = W.Type.f32; binding = None } ]
+                  | ls ->
+                      let idents =
+                        List.map
+                          (fun l ->
+                            let v = Variable.make ~name:(name ^ l.suffix) ~location:loc () in
+                            var_ident ~kind:(W.IdentKind.FunctionArgument None) v (Types.tr ~loc l.lty))
+                          ls
+                      in
+                      Hashtbl.add f.params id (Leaves idents);
+                      List.map
+                        (fun l -> { W.FunctionArgument.name = name ^ l.suffix; ty = Types.tr ~loc l.lty; binding = None })
+                        ls)
+              | _ -> [])
+            params
+        in
+        (* Global initializers run at the start of main. *)
+        let init = if info.kernel = "main" then List.concat_map (stmt ctx f) inits else [] in
+        let body = init @ List.concat_map (stmt ctx f) body in
+        f.locals <- f.locals @ f.pending;
+        f.pending <- [];
+        let result =
+          match return_leaf with
+          | Some k -> Some { W.FunctionResult.ty = Types.tr ~loc (List.nth (leaves ty) k).lty; binding = None }
+          | None when ty.basic = "void" -> None
+          | None -> Some { W.FunctionResult.ty = Types.tr ~loc ty; binding = None }
+        in
+        let name = match return_leaf with Some k -> info.kernel ^ "@" ^ string_of_int k | None -> info.kernel in
+        { name; arguments; result; locals = f.locals; body }
+      in
+      if info.kernel = "main" then
+        [ EntryPoint { name = "main"; function_ = build None; workgroup_size = local_size; stage = Compute } ]
+      else if info.split_result then
+        List.mapi (fun k _ -> W.ProgramEntry.Function (build (Some k))) (leaves ty)
+      else [ Function (build None) ]
+  | _ -> []
 
 let translate (u : G.t) : (W.Program.t, string) result =
   let ctx = { globals = Hashtbl.create 16; functions = Hashtbl.create 8; counter = ref 0 } in
@@ -706,18 +1257,10 @@ let translate (u : G.t) : (W.Program.t, string) result =
     let functions, inits =
       List.partition (function G.Aggregate { op = "EOpFunction"; _ } -> true | _ -> false) items
     in
-    (* Global initializers run at the start of main. *)
-    let init =
-      let f =
-        { locals = []; local_vars = Hashtbl.create 4; used_names = Hashtbl.create 4;
-          params = Hashtbl.create 1; pre = [] }
-      in
-      List.concat_map (stmt ctx f) inits
-    in
     let local_size =
       match u.local_size with [ x; y; z ] -> Dim3.make ~x ~y ~z () | _ -> Dim3.one
     in
-    let entries = List.filter_map (fun e -> function_entry ctx ~local_size e init) functions in
+    let entries = List.concat_map (fun e -> function_entries ctx ~local_size e inits) functions in
     Ok (List.map (fun d -> W.ProgramEntry.Declaration d) declarations @ entries)
   with Unsupported (msg, loc) ->
     Error (Printf.sprintf "%s: unsupported GLSL: %s" (Location.to_string loc) msg)

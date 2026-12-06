@@ -353,7 +353,8 @@ int usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string file, preamble;
+  // #include works as in glslc, which enables this extension by default.
+  std::string file, preamble = "#extension GL_GOOGLE_include_directive : enable\n";
   std::vector<std::string> includes;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
