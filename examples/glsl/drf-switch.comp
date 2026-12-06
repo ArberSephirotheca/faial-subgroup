@@ -1,0 +1,11 @@
+#version 450
+// Even invocations write slot 2k, odd ones slot 2k + 1.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Data { uint x[]; };
+void main() {
+  uint g = gl_GlobalInvocationID.x;
+  switch (g % 2u) {
+    case 0u: x[g] = 0u; break;
+    default: x[g] = 1u; break;
+  }
+}

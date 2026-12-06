@@ -4,5 +4,6 @@
     -w @aA-4-30-40-42-44-45-48-70
 ))))
 
-; third_party/c-to-json is the C++ CUDA translator (a git submodule), not OCaml.
-(dirs :standard \ third_party)
+; third_party/ holds the C++ translators' sources (git submodules) and
+; glsl-to-json/ the C++ GLSL exporter; neither is OCaml.
+(dirs :standard \ third_party glsl-to-json)

@@ -1,0 +1,7 @@
+#version 450
+// An 8 x 8 workgroup; the eight invocations of a column share a slot.
+layout(local_size_x = 8, local_size_y = 8) in;
+shared uint s[64];
+void main() {
+  s[gl_LocalInvocationID.x] = gl_LocalInvocationID.y;
+}

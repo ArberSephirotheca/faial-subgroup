@@ -476,7 +476,8 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
     ~opaque_calls ~infer_cond_bound ~extra_files ~ignore_parsing_errors ~macros
     ~cu_to_json ~ignore_asserts ~assume_launch ~cbor ~only_kernel ~rules
     ~analysis_block_dim ~(subgroup_size : int) : parsed =
-  if String.ends_with ~suffix:".wgsl" filename then (
+  if String.ends_with ~suffix:".wgsl" filename
+     || Protocol_parser.Default.is_glsl filename then (
     Logger.Colors.error (fun () ->
         "--subgroup-size is only supported for CUDA subgroup/matrix analysis.");
     exit 2);

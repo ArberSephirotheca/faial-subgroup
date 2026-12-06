@@ -1,0 +1,8 @@
+#version 450
+// A scalar buffer member is one memory cell that every invocation writes.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint last; uint data[]; };
+void main() {
+  data[gl_GlobalInvocationID.x] = 1u;
+  last = gl_GlobalInvocationID.x;
+}

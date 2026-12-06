@@ -1,0 +1,9 @@
+#version 450
+// A do-while body runs once even though its condition is false.
+layout(local_size_x = 64) in;
+shared uint s[1];
+void main() {
+  do {
+    s[0] = gl_LocalInvocationID.x;
+  } while (false);
+}

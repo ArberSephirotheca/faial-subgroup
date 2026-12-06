@@ -42,6 +42,17 @@ turn a racy kernel into a pass.
 
 - **The CUDA translator.** `cu-to-json` (Clang-based) must give a faithful
   AST, including the parser-only shims in `cuda_include/`.
+- **The GLSL front end.** `glsl-to-json` (the pinned glslang, Vulkan GLSL
+  rules, compute shaders only) must give a faithful AST, and
+  `inference/lib/g_to_w.ml` must map it soundly onto the WGSL pipeline:
+  each buffer and uniform block member becomes its own global, a scalar
+  buffer member or scalar `shared` variable is a one-cell array, built-in ids
+  become the thread and block variables, and a `switch` becomes a chain of
+  `if`s with fall-through.
+- **The workgroup size.** A fixed GLSL `local_size` or WGSL
+  `@workgroup_size` is the launch's block size unless `--block-dim` is given.
+  A GLSL size given by specialization constants is chosen at pipeline
+  creation, so it takes the launch facts like a CUDA kernel.
 - **Source extraction.** `inference/` must record every memory access and
   every enclosing control condition. Unsupported forms must fail
   explicitly, not become empty helper bodies, and ordinary routing must
@@ -71,8 +82,16 @@ iterations of a loop with a barrier was reported `drf_full: drf`. Builds
 before 2026-12-06 had another: the subgroup route used the simpler warp rule
 for every block size, so in a block such as (48, 2) or (16, 2) it could miss
 a race or a warp operation that only part of a warp reaches. Check
-subgroup-route results from those builds again.
+subgroup-route results from those builds again. WGSL runs before the GLSL
+front end used the default block size (1024 threads) instead of the entry
+point's `@workgroup_size` when `--block-dim` was absent.
 
+- GLSL: image operations are rejected, so a shader that uses images fails
+  with exit code 2. A `break` nested inside a `switch` case, other than at
+  its end, is rejected. The subgroup route covers CUDA only: in GLSL a
+  subgroup barrier orders nothing, a subgroup operation gives an unknown
+  value, and each subgroup built-in is an unknown per-thread value. Memory
+  barriers order nothing either.
 - A barrier inside a loop sends the memory check to the aligned loop
   protocol. That protocol orders a `__syncwarp` only when the call has no
   mask or a literal mask (a macro expands to one). With a named constant

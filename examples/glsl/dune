@@ -1,0 +1,10 @@
+(test
+  (name test)
+  (deps (glob_files *.comp)
+    ../../drf/bin/main.exe
+  )
+  (libraries stage0
+    ; 3rd-party:
+    fpath
+  )
+)

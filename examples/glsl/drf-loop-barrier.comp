@@ -1,0 +1,18 @@
+#version 450
+// Tile reuse across iterations, with a barrier after the loads and another
+// before the next iteration's stores.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Data { float x[]; };
+layout(push_constant) uniform PC { uint rounds; };
+shared float tile[64];
+void main() {
+  uint t = gl_LocalInvocationID.x;
+  float acc = 0.0;
+  for (uint r = 0u; r < rounds; ++r) {
+    tile[t] = x[r * 64u + t];
+    barrier();
+    acc += tile[63u - t];
+    barrier();
+  }
+  x[gl_GlobalInvocationID.x] = acc;
+}
