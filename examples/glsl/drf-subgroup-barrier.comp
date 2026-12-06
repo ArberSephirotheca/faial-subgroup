@@ -1,0 +1,15 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+// Each subgroup exchanges values through its own slice of s: the subgroup
+// barrier orders the write and the read of one subgroup, and two
+// subgroups touch different slices when a subgroup has at most 64
+// invocations (the test gives that as an assumption).
+layout(local_size_x = 256) in;
+shared uint s[1024];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint base = gl_SubgroupID * 64u;
+  s[base + gl_SubgroupInvocationID] = gl_LocalInvocationID.x;
+  subgroupBarrier();
+  data[gl_GlobalInvocationID.x] = s[base + (gl_SubgroupInvocationID + 1u) % gl_SubgroupSize];
+}

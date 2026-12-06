@@ -36,6 +36,29 @@ let is_syncwarp : t -> bool = function Sync s -> Sync.is_syncwarp s | _ -> false
 let has_syncwarp : t -> bool = exists is_syncwarp
 let erase_syncwarp : t -> t = filter (fun p -> not (is_syncwarp p))
 
+(* Erase each [__syncwarp] under a condition or loop range that mentions a
+   name outside [uniform]. A subgroup barrier in divergent control flow
+   orders only the invocations that reach it, but the phase analysis checks
+   only pairs of threads on the same side of each condition; erasing the
+   barrier can only add races. A loop with a uniform range adds its
+   variable to [uniform]. *)
+let erase_divergent_syncwarp (uniform : Variable.Set.t) : t -> t =
+  let rec go (u : Variable.Set.t) (p : t) : t =
+    match p with
+    | Sync _ | Skip | Access _ -> p
+    | Seq (p, q) -> Seq (go u p, go u q)
+    | If (b, p, q) ->
+        if Variable.Set.subset (b_free_names b Variable.Set.empty) u then If (b, go u p, go u q)
+        else If (b, erase_syncwarp p, erase_syncwarp q)
+    | Decl d -> Decl { d with body = go u d.body }
+    | Loop { cond_range; body } ->
+        let x = Cond_range.var cond_range in
+        let fns = Cond_range.free_names cond_range Variable.Set.empty |> Variable.Set.remove x in
+        if Variable.Set.subset fns u then Loop { cond_range; body = go (Variable.Set.add x u) body }
+        else Loop { cond_range; body = erase_syncwarp body }
+  in
+  go uniform
+
 let reset_variable_kind (kernel_parameters : Variable.Set.t) : t -> t =
   let open State.Syntax in
   let reset_n ~loop_variables =

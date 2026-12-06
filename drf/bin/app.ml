@@ -985,6 +985,37 @@ let run (a : t) : App_analysis.t list =
           check_ordinary_until options kernel rest
         else ordinary
   in
+  (* Only a GLSL or WGSL subgroup barrier reaches the ordinary route as a
+     warp barrier. It orders the threads of one subgroup: check the
+     same-subgroup pairs with it as a barrier and the other pairs without
+     it, as [loop_protocol_memory_outcome] does for warps. *)
+  let check_ordinary_split (kernel : Protocols.Kernel.t) : App_analysis.ordinary =
+    if not (Code.has_syncwarp kernel.code) then check_ordinary_until a kernel a.archs
+    else
+      let run warp_pairs kernel =
+        let options = { a with memory_model = { a.memory_model with warp_pairs } } in
+        (check_ordinary_until options kernel a.archs).report
+      in
+      (* Names with one value in two threads of one subgroup. *)
+      let uniform =
+        Params.to_set kernel.global_variables
+        |> Variable.Set.union Variable.bid_set
+        |> Variable.Set.union Variable.bdim_set
+        |> Variable.Set.union Variable.gdim_set
+        |> Variable.Set.union
+             (Variable.Set.of_list
+                (List.map Variable.from_name [ "gl_SubgroupID"; "gl_SubgroupSize"; "gl_NumSubgroups" ]))
+      in
+      let same =
+        run Memory_model.Same_subgroup
+          { kernel with code = Code.erase_divergent_syncwarp uniform kernel.code }
+      in
+      let other =
+        run Memory_model.Different_subgroups
+          { kernel with code = Code.erase_syncwarp kernel.code }
+      in
+      App_analysis.{ kernel; report = same @ other; vacuous = None }
+  in
   let loop_protocol_memory_outcome ~(config : Subgroup_solver.solver_config)
       (kernel : Protocols.Kernel.t) : Subgroup_solver.memory_outcome =
     (* The subgroup result is a DRF judgment, so its loop-aligned fallback must
@@ -1220,6 +1251,6 @@ let run (a : t) : App_analysis.t list =
         match vacuous with
         | Some _ -> App_analysis.Ordinary { kernel; report = []; vacuous }
         | None -> (
-            try App_analysis.Ordinary (check_ordinary_until a kernel a.archs)
+            try App_analysis.Ordinary (check_ordinary_split kernel)
             with Stop_at_stage ->
               App_analysis.Ordinary { kernel; report = []; vacuous = None })))

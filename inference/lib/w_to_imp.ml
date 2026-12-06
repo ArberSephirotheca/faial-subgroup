@@ -743,7 +743,13 @@ module Statements = struct
                    body = tr (Block body);
                    inc = tr (Block c);
                  })
-        | Barrier _ -> Some (Infer_stmt.Sync (Sync.syncthreads ()))
+        (* A subgroup barrier orders one subgroup: a warp barrier, which
+           the checker splits by subgroup. A barrier with no scope orders
+           nothing. *)
+        | Barrier { work_group = true; _ } | Barrier { storage = true; _ } ->
+            Some (Infer_stmt.Sync (Sync.syncthreads ()))
+        | Barrier { sub_group = true; _ } -> Some (Infer_stmt.Sync (Sync.syncwarp ()))
+        | Barrier _ -> Some Skip
         | Let { var; ty; value } when W_lang.Type.is_int ty ->
             Some
               (let open State.Syntax in

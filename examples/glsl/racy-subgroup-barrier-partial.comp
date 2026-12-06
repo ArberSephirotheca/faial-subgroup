@@ -1,0 +1,16 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+// Lanes below 16 meet at the barrier and then read the values of lanes
+// 16 to 31, which never reach it: Vulkan orders only the invocations that
+// execute a subgroup barrier.
+layout(local_size_x = 256) in;
+shared uint s[1024];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint base = gl_SubgroupID * 64u;
+  s[base + gl_SubgroupInvocationID] = gl_LocalInvocationID.x;
+  if (gl_SubgroupInvocationID < 16u) {
+    subgroupBarrier();
+    data[gl_GlobalInvocationID.x] = s[base + gl_SubgroupInvocationID + 16u];
+  }
+}

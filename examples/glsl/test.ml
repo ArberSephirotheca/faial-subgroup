@@ -33,9 +33,14 @@ let tests =
     ("racy-local-invocation-id-x.comp", [], 1);
     (* A do-while body runs before the first test. *)
     ("racy-do-while-first-iteration.comp", [], 1);
-    (* A subgroup barrier orders nothing until the subgroup route covers
-       GLSL. *)
+    (* A subgroup barrier orders the invocations of one subgroup (equal
+       gl_SubgroupID), and only where the whole subgroup reaches it. *)
     ("racy-subgroup-barrier.comp", [], 1);
+    ("drf-subgroup-barrier.comp", [ "--assume=gl_SubgroupSize <= 64" ], 0);
+    ("drf-subgroup-barrier.comp", [], 1);
+    ("racy-subgroup-barrier-divergent.comp", [ "--assume=gl_SubgroupSize <= 64" ], 1);
+    ("racy-subgroup-barrier-partial.comp", [ "--assume=gl_SubgroupSize <= 64" ], 1);
+    ("drf-subgroup-barrier-uniform-branch.comp", [ "--assume=gl_SubgroupSize <= 64" ], 0);
     (* Images and textures are arrays indexed by the coordinate. *)
     ("drf-image-store.comp", [], 0);
     ("racy-image-store-column.comp", [], 1);

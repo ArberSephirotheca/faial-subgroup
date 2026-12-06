@@ -1,0 +1,15 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+// The branch depends only on the subgroup id, so every invocation of a
+// subgroup takes the same side and the barrier orders the subgroup.
+layout(local_size_x = 256) in;
+shared uint s[1024];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint base = gl_SubgroupID * 64u;
+  s[base + gl_SubgroupInvocationID] = gl_LocalInvocationID.x;
+  if (gl_SubgroupID < 2u) {
+    subgroupBarrier();
+    data[gl_GlobalInvocationID.x] = s[base + (gl_SubgroupInvocationID + 1u) % gl_SubgroupSize];
+  }
+}
