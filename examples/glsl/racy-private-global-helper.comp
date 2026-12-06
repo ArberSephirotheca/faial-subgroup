@@ -1,0 +1,12 @@
+#version 450
+// The helper sets the private global idx to 0, so after the call every
+// invocation writes data[0].
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+uint idx;
+void reset_idx() { idx = 0u; }
+void main() {
+  idx = gl_LocalInvocationID.x;
+  reset_idx();
+  data[idx] = gl_LocalInvocationID.x;
+}

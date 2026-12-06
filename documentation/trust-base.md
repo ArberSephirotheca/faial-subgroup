@@ -51,9 +51,12 @@ turn a racy kernel into a pass.
   member is a one-cell array), each uniform leaf a kernel parameter, and an
   image or texture an array indexed by its coordinate. Every access to a
   memory global carries the global's array dimensions: a component of an
-  element stands for the whole element. Built-in ids become the thread and
-  block variables, and a `switch` becomes a chain of `if`s with
-  fall-through. Distinct bindings are taken not to alias.
+  element stands for the whole element. A private global (a module-scope
+  variable that is not memory) is a local of each function that uses it,
+  so after a call the caller's copy of one that a helper uses is unknown.
+  Built-in ids become the thread and block variables, and a `switch`
+  becomes a chain of `if`s with fall-through. Distinct bindings are taken
+  not to alias.
 - **Cooperative matrices (GLSL).** A matrix value is an unknown scalar.
   `coopMatLoad` reads every element of the tile in every invocation of the
   subgroup. `coopMatStore` writes each element in one invocation: the one
@@ -107,7 +110,10 @@ front end used the default block size (1024 threads) instead of the entry
 point's `@workgroup_size` when `--block-dim` was absent. Builds before 2026-12-06 also
 read an inlined helper's return value at the variable's declaration, not
 after its last assignment, on every route: with `int r = g; r = 0;
-return r;` a race through the returned index went unreported.
+return r;` a race through the returned index went unreported. The GLSL
+front end of PRs #17 and #19 kept the caller's copy of a private global
+across a call to a helper that changed it, so a race through that global
+went unreported.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
@@ -120,7 +126,9 @@ return r;` a race through the returned index went unreported.
   `gl_NumSubgroups == 4`) or raises false alarms. A
   component of a memory element counts as the whole element, and an image
   read through sampling counts at an unknown coordinate; both can raise
-  false alarms. An `out` or `inout` argument is unknown after the call. The
+  false alarms. An `out` or `inout` argument is unknown after the call, and
+  so is a private global that a helper uses; a helper sees an unknown
+  value in a private global that its caller set. The
   subgroup route covers CUDA only: in GLSL a subgroup barrier orders
   nothing and a subgroup operation gives an unknown value. Memory barriers
   order nothing either.
