@@ -84,7 +84,10 @@ for every block size, so in a block such as (48, 2) or (16, 2) it could miss
 a race or a warp operation that only part of a warp reaches. Check
 subgroup-route results from those builds again. WGSL runs before the GLSL
 front end used the default block size (1024 threads) instead of the entry
-point's `@workgroup_size` when `--block-dim` was absent.
+point's `@workgroup_size` when `--block-dim` was absent. Builds before 2026-12-06 also
+read an inlined helper's return value at the variable's declaration, not
+after its last assignment, on every route: with `int r = g; r = 0;
+return r;` a race through the returned index went unreported.
 
 - GLSL: image operations are rejected, so a shader that uses images fails
   with exit code 2. A `break` nested inside a `switch` case, other than at
