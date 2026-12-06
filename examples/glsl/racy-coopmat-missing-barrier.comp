@@ -1,0 +1,21 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// Without the barrier, the subgroup can load the shared tile while other
+// invocations still fill it.
+layout(local_size_x = 64) in;
+shared float tile[256];
+layout(set = 0, binding = 0) readonly buffer A { float a[]; };
+layout(set = 0, binding = 1) buffer C { float c[]; };
+void main() {
+  for (uint i = gl_LocalInvocationID.x; i < 256u; i += 64u) {
+    tile[i] = a[gl_WorkGroupID.x * 256u + i];
+  }
+  if (gl_SubgroupID == 0u) {
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> m;
+    coopMatLoad(m, tile, 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(m, c, gl_WorkGroupID.x * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+  }
+}

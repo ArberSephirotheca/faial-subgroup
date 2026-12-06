@@ -1,0 +1,14 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// The tile does not depend on the subgroup, so all subgroups of a
+// workgroup store the same elements.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) buffer C { float c[]; };
+void main() {
+  coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> m =
+      coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(1.0);
+  coopMatStore(m, c, gl_WorkGroupID.x * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+}

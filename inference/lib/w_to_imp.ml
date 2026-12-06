@@ -193,6 +193,7 @@ module Expressions = struct
     | Relational of { fun_ : RelationalFunction.t; argument : t }
     | Math of { fun_ : MathFunction.t; args : t list }
     | As of { expr : t; kind : ScalarKind.t; convert : int option }
+    | Uninterpreted of { name : string; args : t list }
     | AtomicResult of { ty : Type.t; comparison : bool }
     | WorkGroupUniformLoadResult of Type.t
     | SubgroupBallotResult
@@ -363,6 +364,9 @@ module Expressions = struct
         let* expr = rewrite expr in
         return (As { expr; kind; convert })
     | ArrayLength (Ident i) -> return (Ident (W_lang.Ident.add_suffix ".len" i))
+    | Uninterpreted { name; args; _ } ->
+        let* args = State.list_map rewrite args in
+        return (Uninterpreted { name; args })
     | ArrayLength _ | Derivative _ | Access _ | Swizzle _ | ImageSample _
     | ImageLoad _ | ImageQuery _ ->
         unsupported ()
@@ -411,6 +415,7 @@ module Expressions = struct
         NExp (Imp.Infer_exp.min (to_i_exp arg1) (to_i_exp arg2))
     | Math { fun_ = Max; args = [ arg1; arg2 ] } ->
         NExp (Imp.Infer_exp.max (to_i_exp arg1) (to_i_exp arg2))
+    | Uninterpreted { name; args } -> NExp (NCall (name, List.map to_i_exp args))
     | _ -> Unknown "?"
 
   let tr (e : W_lang.Expression.t) : Imp.Infer_exp.t state =

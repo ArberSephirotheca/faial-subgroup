@@ -1,0 +1,17 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// A stride of 8 is shorter than a row of 16, so rows overlap: two
+// invocations of one subgroup can store different elements at one address.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) buffer C { float c[]; };
+void main() {
+  if (gl_SubgroupID < 4u) {
+    uint tile = gl_WorkGroupID.x * 4u + gl_SubgroupID;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> m =
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(1.0);
+    coopMatStore(m, c, tile * 256u, 8u, gl_CooperativeMatrixLayoutRowMajor);
+  }
+}

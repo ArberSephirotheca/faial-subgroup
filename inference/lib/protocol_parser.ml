@@ -210,7 +210,7 @@ module Make (L : Logger.Logger) = struct
               Result.map (fun p -> (u, p)) (G_to_w.translate u)))
     in
     match unit_and_program with
-    | Ok (u, p) ->
+    | Ok (u, (p, uses_subgroup)) ->
         (* A workgroup size given by specialization constants is chosen at
            pipeline creation, so the entry point fixes no block size; the
            launch facts (--block-dim, its default, or --all-dims) apply. *)
@@ -218,6 +218,23 @@ module Make (L : Logger.Logger) = struct
         let parsed =
           w_program_to_imp ~fixed_workgroup_size:(not spec_sized) ~block_dim
             ~grid_dim ~ignore_asserts p
+        in
+        (* A hardware guarantee, kept under --ignore-asserts. *)
+        let parsed =
+          if uses_subgroup then
+            let axiom =
+              Imp.Stmt.Assert (Imp.Assert.make G_to_w.subgroup_axiom Global)
+            in
+            let kernels =
+              List.map
+                (fun (k : Imp.Kernel.t) ->
+                  if Imp.Kernel.is_global k then
+                    { k with code = Imp.Stmt.Seq (axiom, k.code) }
+                  else k)
+                parsed.kernels
+            in
+            { parsed with kernels }
+          else parsed
         in
         if spec_sized then
           let kernels =

@@ -165,6 +165,21 @@ class Exporter {
       }
       j_.end_array();
     }
+    if (t.isCoopMat()) {
+      // KHR parameters: scope, rows, columns, use. A size given by a
+      // specialization constant is printed as absent.
+      j_.key("coopmat");
+      j_.begin_object();
+      const glslang::TTypeParameters* p = t.getTypeParameters();
+      if (t.isCoopMatKHR() && p != nullptr && p->arraySizes != nullptr &&
+          p->arraySizes->getNumDims() == 4) {
+        for (int i : {1, 2}) {
+          if (p->arraySizes->getDimNode(i) == nullptr)
+            j_.field(i == 1 ? "rows" : "columns", p->arraySizes->getDimSize(i));
+        }
+      }
+      j_.end_object();
+    }
     if (t.getBasicType() == glslang::EbtSampler) {
       const glslang::TSampler& s = t.getSampler();
       j_.key("sampler");

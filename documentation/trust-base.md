@@ -54,6 +54,21 @@ turn a racy kernel into a pass.
   element stands for the whole element. Built-in ids become the thread and
   block variables, and a `switch` becomes a chain of `if`s with
   fall-through. Distinct bindings are taken not to alias.
+- **Cooperative matrices (GLSL).** A matrix value is an unknown scalar.
+  `coopMatLoad` reads every element of the tile in every invocation of the
+  subgroup. `coopMatStore` writes each element in one invocation: the one
+  whose lane equals an unknown function of the element (one function for
+  each call site). A row of a row-major tile with C columns of b-bit
+  components covers ceil(C * b / B) array elements of B bits from
+  `element + row * stride`; a column-major tile swaps rows and columns. The
+  offset and stride are taken to be uniform in the subgroup, as Vulkan
+  requires.
+- **The subgroup built-ins (GLSL).** Each is a per-thread variable with no
+  known value. The checker assumes only what Vulkan guarantees: a lane is
+  below the subgroup size, a subgroup id is below the number of subgroups,
+  the threads of a workgroup agree on that number, and two threads of one
+  workgroup with the same subgroup id see one subgroup size and have
+  different lanes.
 - **The workgroup size.** A fixed GLSL `local_size` or WGSL
   `@workgroup_size` is the launch's block size unless `--block-dim` is given.
   A GLSL size given by specialization constants is chosen at pipeline
@@ -95,15 +110,20 @@ after its last assignment, on every route: with `int r = g; r = 0;
 return r;` a race through the returned index went unreported.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
-  effects (cooperative matrices, for example) is rejected with exit code 2,
-  as is a `break` nested inside a `switch` case other than at its end. A
+  effects is rejected with exit code 2, as is a `break` nested inside a
+  `switch` case other than at its end. A cooperative matrix whose size is a
+  specialization constant, an NV matrix, and the matrix operations other
+  than load, store, and multiply-add are rejected the same way. A tile
+  that covers part of an array element counts as covering all of it, and
+  nothing links the number of subgroups to the workgroup size: a shader
+  that relies on one subgroup size needs `--assume` (for example
+  `gl_NumSubgroups == 4`) or raises false alarms. A
   component of a memory element counts as the whole element, and an image
   read through sampling counts at an unknown coordinate; both can raise
   false alarms. An `out` or `inout` argument is unknown after the call. The
   subgroup route covers CUDA only: in GLSL a subgroup barrier orders
-  nothing, a subgroup operation gives an unknown value, and each subgroup
-  built-in is an unknown per-thread value. Memory barriers order nothing
-  either.
+  nothing and a subgroup operation gives an unknown value. Memory barriers
+  order nothing either.
 - A barrier inside a loop sends the memory check to the aligned loop
   protocol. That protocol orders a `__syncwarp` only when the call has no
   mask or a literal mask (a macro expands to one). With a named constant

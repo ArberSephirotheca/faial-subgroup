@@ -13,9 +13,11 @@
    - An image or texture is an array in global memory indexed by its
      coordinate: texelFetch and imageLoad read it, imageStore writes it,
      sampling reads it at an unknown index.
-   - Built-in thread ids become the variables WGSL's built-ins become. Subgroup
-     built-ins differ per thread, so each use reads a fresh local with no known
-     value.
+   - Built-in thread ids become the variables WGSL's built-ins become. Each
+     subgroup built-in is a per-thread variable with no known value, and
+     [subgroup_axiom] states what Vulkan guarantees about them.
+   - coopMatLoad and coopMatStore touch a whole tile: see [coopmat_access].
+     A cooperative matrix value is an unknown scalar.
    - barrier() is a workgroup barrier. Memory barriers and subgroup barriers
      order nothing; subgroup operations give unknown values.
    - A user call or an atomic inside an expression is hoisted into a statement
@@ -199,6 +201,7 @@ type ctx = {
   globals : (int, global) Hashtbl.t;
   functions : (string, fn_info) Hashtbl.t;  (** by mangled name *)
   counter : int ref;
+  subgroup : bool ref;  (** a subgroup built-in is used *)
 }
 
 let new_func ?(return_leaf = None) () : func =
@@ -252,6 +255,32 @@ let flush (f : func) : W.Statement.t list =
 let declare_local (f : func) (var : Variable.t) (ty : W.Type.t) : unit =
   f.locals <- f.locals @ [ { W.LocalDeclaration.var; init = None; ty } ]
 
+(* The statements that [g] emits, nested in a branch or loop. *)
+let capture (f : func) (g : unit -> unit) : W.Statement.t list =
+  let saved = f.pre in
+  f.pre <- [];
+  nested f g;
+  let l = flush f in
+  f.pre <- saved;
+  l
+
+(* for (i = 0; i < n; i++) body(i), with a fresh counter i. *)
+let for_range (ctx : ctx) (f : func) (base : string) (n : int) (body : W.Expression.t -> unit) : unit =
+  let v = fresh ctx base in
+  declare_local f v W.Type.u32;
+  let i = var_ident ~kind:W.IdentKind.LocalVariable v W.Type.u32 in
+  emit f (Store { pointer = i; value = Literal (U32 0) });
+  let stmts = capture f (fun () -> body i) in
+  emit f
+    (Loop
+       {
+         body =
+           If { condition = Binary { op = Less; left = i; right = Literal (U32 n) }; accept = []; reject = [ Break ] }
+           :: stmts;
+         continuing = [ Store { pointer = i; value = Binary { op = Add; left = i; right = Literal (U32 1) } } ];
+         break_if = None;
+       })
+
 let unique_name (f : func) (name : string) : string =
   let rec pick k =
     let n = if k = 0 then name else name ^ "__" ^ string_of_int k in
@@ -290,7 +319,7 @@ let unknown ?(ty = W.Type.i32) (args : W.Expression.t list) : W.Expression.t =
 
 let u32 = W.Type.u32
 
-let builtin_component (ctx : ctx) (f : func) (loc : Location.t) (b : string) (k : int) :
+let builtin_component (ctx : ctx) (loc : Location.t) (b : string) (k : int) :
     W.Expression.t =
   let nth l = var_ident (List.nth l k) u32 in
   let add a b : W.Expression.t = Binary { op = Add; left = a; right = b } in
@@ -303,13 +332,35 @@ let builtin_component (ctx : ctx) (f : func) (loc : Location.t) (b : string) (k 
   | "GlobalInvocationID" ->
       add (nth Variable.tid_list) (mul (nth Variable.bid_list) (nth Variable.bdim_list))
   | "SubgroupSize" | "SubgroupInvocationID" | "SubgroupID" | "NumSubgroups" ->
-      (* Per thread and unknown: a fresh local with no initial value. *)
-      let v = fresh ctx ("gl_" ^ b) in
-      declare_local f v u32;
-      var_ident ~kind:W.IdentKind.LocalVariable v u32
+      (* Per thread, unknown, and the same in every use. *)
+      ctx.subgroup := true;
+      ident ("gl_" ^ b) u32
   | _ -> unsupported loc ("built-in " ^ b)
 
-let builtin_scalar (ctx : ctx) (f : func) (loc : Location.t) (b : string) : W.Expression.t =
+(* What Vulkan guarantees about the subgroup built-ins. Which threads share a
+   subgroup is up to the implementation, so this is all the checker assumes:
+   a lane is below the subgroup size, a subgroup id is below the number of
+   subgroups, the threads of a workgroup agree on that number, and two threads
+   of one workgroup with the same subgroup id see the same subgroup size and
+   have different lanes. The checker's two threads are always distinct. *)
+let subgroup_axiom : Exp.bexp =
+  let open Exp in
+  let v b = Var (Variable.from_name ("gl_" ^ b)) in
+  let lane = v "SubgroupInvocationID" and size = v "SubgroupSize" in
+  let id = v "SubgroupID" and count = v "NumSubgroups" in
+  let same_block = b_and_ex (List.map (fun x -> is_thread_unif (Var x)) Variable.bid_list) in
+  b_and_ex
+    [
+      n_ge lane (Num 0);
+      n_lt lane size;
+      n_ge id (Num 0);
+      n_lt id count;
+      b_impl same_block (is_thread_unif count);
+      b_impl (b_and same_block (is_thread_unif id)) (is_thread_unif size);
+      b_impl (b_and same_block (is_thread_unif id)) (b_not (is_thread_unif lane));
+    ]
+
+let builtin_scalar (ctx : ctx) (loc : Location.t) (b : string) : W.Expression.t =
   match b with
   | "LocalInvocationIndex" ->
       let t k = var_ident (List.nth Variable.tid_list k) u32 in
@@ -317,7 +368,7 @@ let builtin_scalar (ctx : ctx) (f : func) (loc : Location.t) (b : string) : W.Ex
       let add a b : W.Expression.t = Binary { op = Add; left = a; right = b } in
       let mul a b : W.Expression.t = Binary { op = Multiply; left = a; right = b } in
       add (t 0) (mul (add (t 1) (mul (t 2) (d 1))) (d 0))
-  | _ -> builtin_component ctx f loc b 0
+  | _ -> builtin_component ctx loc b 0
 
 let literal (ty : G.Type.t) (v : G.value) : W.Expression.t =
   match (v, ty.basic) with
@@ -419,6 +470,7 @@ let is_pure_op (op : string) : bool =
          "EOpGreaterThanEqual"; "EOpVectorEqual"; "EOpVectorNotEqual"; "EOpTranspose";
          "EOpDeterminant"; "EOpMatrixInverse"; "EOpOuterProduct"; "EOpMod"; "EOpLdexp";
          "EOpCopyObject"; "EOpMatrixTimesVector"; "EOpVectorTimesMatrix"; "EOpMatrixTimesMatrix";
+         "EOpCooperativeMatrixMulAdd"; "EOpCooperativeMatrixMulAddNV";
        ]
 
 let atomic_function : string -> W.AtomicFunction.t option = function
@@ -506,8 +558,8 @@ let rec pointer_place (ctx : ctx) (f : func) (e : G.node) : place =
   match e with
   | Symbol { id; name; ty; loc; values } -> (
       match ty.qualifier.builtin with
-      | Some b when G.Type.is_scalar ty -> Fixed [ builtin_scalar ctx f loc b ]
-      | Some b -> Fixed (List.init ty.vector (fun k -> builtin_component ctx f loc b k))
+      | Some b when G.Type.is_scalar ty -> Fixed [ builtin_scalar ctx loc b ]
+      | Some b -> Fixed (List.init ty.vector (fun k -> builtin_component ctx loc b k))
       | None -> (
           match Hashtbl.find_opt ctx.globals id with
           | Some (Memory { name; scalar }) ->
@@ -952,9 +1004,73 @@ and statement_effects (ctx : ctx) (f : func) (e : G.node) : unit =
       let ty = Option.get (G.type_of data) in
       let m = image_location ctx f ~img ~coord ~loc ~exact:true ~ty in
       store f loc (Mems [ m ]) (value ctx f data)
+  | Aggregate { op = ("EOpCooperativeMatrixLoad" | "EOpCooperativeMatrixStore") as op; args = [ m; buf; element; stride; layout ]; loc; _ } ->
+      coopmat_access ctx f ~store:(op = "EOpCooperativeMatrixStore") ~m ~buf ~element ~stride ~layout ~loc
   | Aggregate { op; loc; _ } when String.starts_with ~prefix:"EOpImageStore" op || String.starts_with ~prefix:"EOpCooperativeMatrix" op ->
       unsupported loc ("operation " ^ op)
   | _ -> ignore (value ctx f e)
+
+(* coopMatLoad and coopMatStore move a tile between memory and a subgroup.
+   Vulkan leaves open which invocation touches which element. So for a load,
+   every invocation reads every element; for a store, one invocation writes
+   each element, the one whose lane is an unknown function of the element (one
+   function for each call site, the same in every subgroup). A row-major tile
+   of R rows and C columns of b-bit components, at [element] with [stride] in
+   an array of B-bit elements, covers array elements
+   element + r * stride + k for r < R and k < ceil(C * b / B); a column-major
+   tile swaps R and C. *)
+and coopmat_access (ctx : ctx) (f : func) ~store:(is_store : bool) ~(m : G.node) ~(buf : G.node)
+    ~(element : G.node) ~(stride : G.node) ~(layout : G.node) ~(loc : Location.t) : unit =
+  let mty = Option.get (G.type_of m) in
+  let rows, columns =
+    match mty.coopmat with
+    | Some { rows = Some r; columns = Some c } -> (r, c)
+    | _ -> unsupported loc "cooperative matrix without constant sizes"
+  in
+  let column_major =
+    match layout with
+    | Constant { values = [ Int 0 ]; _ } -> false
+    | Constant { values = [ Int 1 ]; _ } -> true
+    | _ -> unsupported loc "cooperative matrix layout"
+  in
+  let bits (t : G.Type.t) =
+    match Types.scalar t.basic with
+    | Some s when t.matrix = None && t.fields = [] && t.array = [] -> s.width * 8 * t.vector
+    | _ -> unsupported loc "cooperative matrix memory of this type"
+  in
+  let offset = scalar ctx f element in
+  let stride = scalar ctx f stride in
+  let mem =
+    match pointer_place ctx f buf with
+    | Mems [ mm ] when G.Type.is_array mm.mty && List.length mm.indices + 1 = mm.dims -> mm
+    | _ -> unsupported loc "cooperative matrix memory"
+  in
+  let ety = G.Type.element mem.mty in
+  let outer, inner = if column_major then (columns, rows) else (rows, columns) in
+  let extent = ((inner * bits mty) + bits ety - 1) / bits ety in
+  let add a b : W.Expression.t = Binary { op = Add; left = a; right = b } in
+  let mul a b : W.Expression.t = Binary { op = Multiply; left = a; right = b } in
+  let lane = builtin_component ctx loc "SubgroupInvocationID" 0 in
+  incr ctx.counter;
+  let owner = "coopmat.owner" ^ string_of_int !(ctx.counter) in
+  if is_store then ignore (value ctx f m);
+  for_range ctx f "tile_line" outer (fun o ->
+      for_range ctx f "tile_k" extent (fun k ->
+          let cell = mem_pointer { mem with indices = mem.indices @ [ add (add offset (mul o stride)) k ]; mty = ety } in
+          if is_store then
+            emit f
+              (If
+                 {
+                   condition =
+                     Binary { op = Equal; left = lane; right = Uninterpreted { name = owner; args = [ o; k ]; ty = u32 } };
+                   accept = [ Store { pointer = cell; value = unknown [] } ];
+                   reject = [];
+                 })
+          else
+            let v = fresh ctx "read" in
+            declare_local f v W.Type.f32;
+            emit f (Store { pointer = var_ident ~kind:W.IdentKind.LocalVariable v W.Type.f32; value = Load cell })));
+  if not is_store then store f loc (pointer_place ctx f m) Big
 
 let barrier : W.Statement.t = Barrier { storage = false; work_group = true; sub_group = false }
 
@@ -1241,8 +1357,10 @@ let function_entries (ctx : ctx) ~(local_size : Dim3.t) (e : G.node) (inits : G.
       else [ Function (build None) ]
   | _ -> []
 
-let translate (u : G.t) : (W.Program.t, string) result =
-  let ctx = { globals = Hashtbl.create 16; functions = Hashtbl.create 8; counter = ref 0 } in
+(* The program, and whether it uses a subgroup built-in (then the kernel
+   needs [subgroup_axiom]). *)
+let translate (u : G.t) : (W.Program.t * bool, string) result =
+  let ctx = { globals = Hashtbl.create 16; functions = Hashtbl.create 8; counter = ref 0; subgroup = ref false } in
   let items = match u.root with Aggregate { op = "EOpSequence"; args; _ } -> args | r -> [ r ] in
   let linker, items =
     List.partition (function G.Aggregate { op = "EOpLinkerObjects"; _ } -> true | _ -> false) items
@@ -1261,6 +1379,6 @@ let translate (u : G.t) : (W.Program.t, string) result =
       match u.local_size with [ x; y; z ] -> Dim3.make ~x ~y ~z () | _ -> Dim3.one
     in
     let entries = List.concat_map (fun e -> function_entries ctx ~local_size e inits) functions in
-    Ok (List.map (fun d -> W.ProgramEntry.Declaration d) declarations @ entries)
+    Ok (List.map (fun d -> W.ProgramEntry.Declaration d) declarations @ entries, !(ctx.subgroup))
   with Unsupported (msg, loc) ->
     Error (Printf.sprintf "%s: unsupported GLSL: %s" (Location.to_string loc) msg)

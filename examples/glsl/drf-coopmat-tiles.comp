@@ -1,0 +1,25 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// Each subgroup multiplies and stores its own 16x16 tile. Vulkan does not
+// say which invocation stores which element, but one invocation stores each
+// element, so a subgroup does not race with itself.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) readonly buffer A { float16_t a[]; };
+layout(set = 0, binding = 1) readonly buffer B { float16_t b[]; };
+layout(set = 0, binding = 2) buffer C { float c[]; };
+void main() {
+  if (gl_SubgroupID < 4u) {
+    uint tile = gl_WorkGroupID.x * 4u + gl_SubgroupID;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> x;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> y;
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc =
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+    coopMatLoad(x, a, tile * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(y, b, tile * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc = coopMatMulAdd(x, y, acc);
+    coopMatStore(acc, c, tile * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+  }
+}
