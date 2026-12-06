@@ -37,6 +37,35 @@ module Inline = struct
       (s : Scoped.Code.t) : Scoped.Code.t =
     let open Scoped.Code in
     let array_set = Variable.MapSetUtil.map_to_set arrays in
+    (* A scalar return value is bound inside the callee's code, to a fresh
+       name, before [vars_distinct] below. That pass gives a reassigned
+       variable a fresh name over the rest of the body, so a return
+       expression left outside the body read the variable's first value:
+       with [int r = g; r = 0; return r;] the caller saw [g]. *)
+    let k =
+      match (result, k.return) with
+      | Some (_, ty), Some data when not (Ty.is_array_or_pointer ty) ->
+          let mentioned = Scoped.Code.mentioned k.code in
+          let has_fields =
+            match data with
+            | Protocols.Exp.Var r ->
+                let prefix = Variable.name r ^ "." in
+                Variable.Set.exists
+                  (fun m -> String.starts_with ~prefix (Variable.name m))
+                  mentioned
+            | _ -> false
+          in
+          if has_fields then k
+          else
+            let taken = Variable.Set.union vars mentioned in
+            let r = Variable.fresh taken (Variable.from_name "@ret") in
+            {
+              k with
+              code = Scoped.Code.add_inside ~child:(decl_set ~ty r data Skip) k.code;
+              return = Some (Protocols.Exp.Var r);
+            }
+      | _ -> k
+    in
     let bind_result (tail : Scoped.Code.t) : Scoped.Code.t =
       match (result, k.return) with
       | Some (var, ty), Some data ->

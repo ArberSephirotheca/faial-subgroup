@@ -104,16 +104,44 @@ let inline_expansion_tests =
                  (decl_set y1_var (Num 2)
                     (decl_set z_var
                        (Binary (Plus Signedness.Signed, Var x1_var, Var y1_var))
-                       (decl_set g_var (Var z_var)
-                          (Access
-                             (Mem_access.write a_array
-                                [
-                                  Binary
-                                    (Plus Signedness.Signed, Var x_var, Var y_var);
-                                ]
-                                None)))))))
+                       (decl_set (var "@ret") (Var z_var)
+                          (decl_set g_var (Var (var "@ret"))
+                             (Access
+                                (Mem_access.write a_array
+                                   [
+                                     Binary
+                                       (Plus Signedness.Signed, Var x_var, Var y_var);
+                                   ]
+                                   None))))))))
        in
        kernel "main" [] expected_code);
+    (* f(x) { decl r = x; r = 0; return r; }: the result is the reassigned
+       r, not its declared value. *)
+    test_inline_expansion "the return value follows the callee's last assignment"
+      (let x = var "x" and r = var "r" in
+       let body =
+         decl_set r (Var x) (Assign { var = r; ty = Ty.int; data = Num 0; body = Skip })
+       in
+       Function_id.Map.singleton (id_of "f")
+         (kernel ~return:(Some (Var r)) "f" [ Parameter.scalar x Ty.int ] body))
+      (let g = var "g" and a = var "A" in
+       kernel "main" []
+         (Call
+            ( { result = Some (g, Ty.int); id = id_of "f"; args = [ Num 1 ] },
+              Access (Mem_access.write a [ Var g ] None) )))
+      (let x = var "x" and r = var "r" and r1 = var "r1" and g = var "g" and a = var "A" in
+       kernel "main" []
+         (decl_set x (Num 1)
+            (decl_set r (Var x)
+               (Assign
+                  {
+                    var = r1;
+                    ty = Ty.int;
+                    data = Num 0;
+                    body =
+                      decl_set (var "@ret") (Var r1)
+                        (decl_set g (Var (var "@ret")) (Access (Mem_access.write a [ Var g ] None)));
+                  }))));
   ]
 
 let calling (name : string) (callees : string list) : Scoped.Kernel.t =

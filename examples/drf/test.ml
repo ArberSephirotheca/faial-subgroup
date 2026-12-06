@@ -236,6 +236,11 @@ let tests =
     ("drf-cav21.cu", [], 0);
     (* A racy example *)
     ("racy-device.cu", [], 1);
+    (* The inliner reads a callee's return value after the callee's last
+       assignment to it. It read the declared value, so a race through a
+       reassigned return variable went unreported. *)
+    ("racy-helper-reassigned-return.cu", [], 1);
+    ("drf-helper-assigned-return.cu", [], 0);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
