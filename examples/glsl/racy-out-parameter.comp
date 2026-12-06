@@ -1,0 +1,11 @@
+#version 450
+// An out argument may change, so it is unknown after the call; here every
+// invocation gets 0.
+layout(local_size_x = 64) in;
+shared uint s[64];
+void zero(out uint i) { i = 0u; }
+void main() {
+  uint i = gl_LocalInvocationID.x;
+  zero(i);
+  s[i] = gl_LocalInvocationID.x;
+}

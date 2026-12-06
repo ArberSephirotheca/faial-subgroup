@@ -1,0 +1,9 @@
+#version 450
+// Each invocation stores a whole element and then one component of it.
+layout(local_size_x = 64) in;
+shared vec4 t[64];
+void main() {
+  uint i = gl_LocalInvocationID.x;
+  t[i] = vec4(1.0);
+  t[i].y = 2.0;
+}

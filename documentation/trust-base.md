@@ -44,11 +44,16 @@ turn a racy kernel into a pass.
   AST, including the parser-only shims in `cuda_include/`.
 - **The GLSL front end.** `glsl-to-json` (the pinned glslang, Vulkan GLSL
   rules, compute shaders only) must give a faithful AST, and
-  `inference/lib/g_to_w.ml` must map it soundly onto the WGSL pipeline:
-  each buffer and uniform block member becomes its own global, a scalar
-  buffer member or scalar `shared` variable is a one-cell array, built-in ids
-  become the thread and block variables, and a `switch` becomes a chain of
-  `if`s with fall-through.
+  `inference/lib/g_to_w.ml` must map it soundly onto the WGSL pipeline.
+  Vectors, structs, matrices, and small arrays in locals, parameters, and
+  uniforms are split into scalar leaves; a helper that returns one becomes
+  one function per leaf. Each buffer block member is memory (a non-array
+  member is a one-cell array), each uniform leaf a kernel parameter, and an
+  image or texture an array indexed by its coordinate. Every access to a
+  memory global carries the global's array dimensions: a component of an
+  element stands for the whole element. Built-in ids become the thread and
+  block variables, and a `switch` becomes a chain of `if`s with
+  fall-through. Distinct bindings are taken not to alias.
 - **The workgroup size.** A fixed GLSL `local_size` or WGSL
   `@workgroup_size` is the launch's block size unless `--block-dim` is given.
   A GLSL size given by specialization constants is chosen at pipeline
@@ -89,12 +94,16 @@ read an inlined helper's return value at the variable's declaration, not
 after its last assignment, on every route: with `int r = g; r = 0;
 return r;` a race through the returned index went unreported.
 
-- GLSL: image operations are rejected, so a shader that uses images fails
-  with exit code 2. A `break` nested inside a `switch` case, other than at
-  its end, is rejected. The subgroup route covers CUDA only: in GLSL a
-  subgroup barrier orders nothing, a subgroup operation gives an unknown
-  value, and each subgroup built-in is an unknown per-thread value. Memory
-  barriers order nothing either.
+- GLSL: an operation that is neither modeled nor known to be free of memory
+  effects (cooperative matrices, for example) is rejected with exit code 2,
+  as is a `break` nested inside a `switch` case other than at its end. A
+  component of a memory element counts as the whole element, and an image
+  read through sampling counts at an unknown coordinate; both can raise
+  false alarms. An `out` or `inout` argument is unknown after the call. The
+  subgroup route covers CUDA only: in GLSL a subgroup barrier orders
+  nothing, a subgroup operation gives an unknown value, and each subgroup
+  built-in is an unknown per-thread value. Memory barriers order nothing
+  either.
 - A barrier inside a loop sends the memory check to the aligned loop
   protocol. That protocol orders a `__syncwarp` only when the call has no
   mask or a literal mask (a macro expands to one). With a named constant

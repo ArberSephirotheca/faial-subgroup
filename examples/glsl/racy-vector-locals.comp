@@ -1,0 +1,10 @@
+#version 450
+// Invocations (2k, y) and (2k + 1, y) store the same cell.
+layout(local_size_x = 8, local_size_y = 8) in;
+shared int s[8][8];
+void main() {
+  ivec2 p = ivec2(gl_LocalInvocationID.xy);
+  p += ivec2(1, 0);
+  p.x -= 1;
+  s[p.y][p.x / 2] = p.x + p.y;
+}

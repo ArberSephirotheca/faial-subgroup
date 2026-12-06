@@ -1,0 +1,10 @@
+#version 450
+// Read a texel of a 3-D texture and store it at the same position.
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(set = 0, binding = 0, rgba32f) uniform writeonly image3D t_out;
+layout(set = 0, binding = 1) uniform sampler3D t_in;
+void main() {
+  const ivec3 pos = ivec3(gl_GlobalInvocationID);
+  vec4 v = texelFetch(t_in, pos, 0);
+  imageStore(t_out, pos, v * 2.0);
+}

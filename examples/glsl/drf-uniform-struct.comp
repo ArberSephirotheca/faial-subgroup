@@ -1,0 +1,10 @@
+#version 450
+// A bound read from a struct member of a uniform block.
+layout(local_size_x = 64) in;
+struct Meta { ivec4 sizes; };
+layout(set = 0, binding = 0) uniform MetaUBO { Meta meta; };
+layout(set = 0, binding = 1) buffer Out { float data[]; };
+void main() {
+  int g = int(gl_GlobalInvocationID.x);
+  if (g < meta.sizes.x) data[g] = 1.0;
+}

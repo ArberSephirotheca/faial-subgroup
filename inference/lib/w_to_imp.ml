@@ -739,6 +739,12 @@ module Statements = struct
                    inc = tr (Block c);
                  })
         | Barrier _ -> Some (Infer_stmt.Sync (Sync.syncthreads ()))
+        | Let { var; ty; value } when W_lang.Type.is_int ty ->
+            Some
+              (let open State.Syntax in
+               Expressions.run
+                 (let* init = Expressions.tr value in
+                  return (Infer_stmt.Decl { var; ty = W_lang.Type.to_ty ty; init = Some init })))
         | Call { result; function_ = kernel; arguments = args } ->
             Some
               (let open State.Syntax in
