@@ -270,6 +270,7 @@ type collect_state = {
   ordinary_memory_effects_rev : ordinary_memory_effect list;
   site_source_orders : int IntMap.t;
   control_stack : Exp.bexp list;
+  loop_depth : int;
   workgroup_phase : int;
   subgroup_phase : SM.Site.id list;
   target_config : SM.Target_config.t;
@@ -1292,6 +1293,7 @@ let empty_collect_state ~(kernel_name : string)
     ordinary_memory_effects_rev = [];
     site_source_orders = IntMap.empty;
     control_stack = [];
+    loop_depth = 0;
     workgroup_phase = 0;
     subgroup_phase = [];
     target_config;
@@ -1318,7 +1320,10 @@ let empty_collect_state ~(kernel_name : string)
 let make_site (state : collect_state) ?location ~(label : string) () :
     SM.Site.t * collect_state =
   let source_order = state.next_source_order in
-  let site = SM.Site.make ?location ~label state.next_site_id in
+  let site =
+    SM.Site.make ?location ~label ~may_repeat:(state.loop_depth > 0)
+      state.next_site_id
+  in
   ( site,
     {
       state with
@@ -2733,6 +2738,15 @@ and collect_stmt (state : collect_state) (stmt : D_lang.Stmt.t) :
     in
     Ok { state with control_stack }
   in
+  (* A loop's condition, increment, and body can run more than once, so the
+     sites made there may repeat; the memory encoding refuses a repeated
+     memory-ordering barrier and the CLI falls back to the aligned loop
+     protocol. *)
+  let in_loop collect state =
+    let loop_depth = state.loop_depth in
+    let* state = collect { state with loop_depth = loop_depth + 1 } in
+    Ok { state with loop_depth }
+  in
   let collect_stmt_guarded state ~(context : string)
       (guard_expr : D_lang.Expr.t) (stmt : D_lang.Stmt.t) :
       (collect_state, error) result =
@@ -2831,33 +2845,39 @@ and collect_stmt (state : collect_state) (stmt : D_lang.Stmt.t) :
       in
       let* state =
         match cond with
-        | Some cond -> collect_expr state cond
+        | Some cond -> in_loop (fun state -> collect_expr state cond) state
         | None -> Ok state
       in
       let loop_facts = loop_induction_facts state init inc in
       let state = loop_numeric_alias_state state init inc in
       let loop_entry = state in
       let* body_exit =
-        match cond with
-        | Some cond
-          when stmt_requires_source_effect_metadata body
-               || stmt_requires_source_effect_metadata inc ->
-            let* guard =
-              bexp_of_expr ~context:"subgroup for control condition" cond
-            in
-            let guard = Exp.b_and_ex (guard :: loop_facts) in
-            collect_with_control state guard body
-        | _ -> collect_stmt state body
+        in_loop
+          (fun state ->
+            match cond with
+            | Some cond
+              when stmt_requires_source_effect_metadata body
+                   || stmt_requires_source_effect_metadata inc ->
+                let* guard =
+                  bexp_of_expr ~context:"subgroup for control condition" cond
+                in
+                let guard = Exp.b_and_ex (guard :: loop_facts) in
+                collect_with_control state guard body
+            | _ -> collect_stmt state body)
+          state
       in
       let* state =
-        match cond with
-        | Some cond when stmt_requires_source_effect_metadata inc ->
-            let* guard =
-              bexp_of_expr ~context:"subgroup for control condition" cond
-            in
-            let guard = Exp.b_and_ex (guard :: loop_facts) in
-            collect_with_control body_exit guard inc
-        | _ -> collect_stmt body_exit inc
+        in_loop
+          (fun body_exit ->
+            match cond with
+            | Some cond when stmt_requires_source_effect_metadata inc ->
+                let* guard =
+                  bexp_of_expr ~context:"subgroup for control condition" cond
+                in
+                let guard = Exp.b_and_ex (guard :: loop_facts) in
+                collect_with_control body_exit guard inc
+            | _ -> collect_stmt body_exit inc)
+          body_exit
       in
       if stmt_updates_source_facts body || stmt_updates_source_facts inc then
         Ok
@@ -2865,13 +2885,19 @@ and collect_stmt (state : collect_state) (stmt : D_lang.Stmt.t) :
              (join_scalar_facts [ loop_entry; body_exit; state ]))
       else Ok state
   | WhileStmt { cond; body } ->
-      let* state = collect_expr state cond in
-      collect_stmt_guarded state ~context:"subgroup while control condition"
-        cond body
+      in_loop
+        (fun state ->
+          let* state = collect_expr state cond in
+          collect_stmt_guarded state ~context:"subgroup while control condition"
+            cond body)
+        state
   | DoStmt { cond; body } ->
-      let* state = collect_expr state cond in
-      collect_stmt_guarded state ~context:"subgroup do-while control condition"
-        cond body
+      in_loop
+        (fun state ->
+          let* state = collect_expr state cond in
+          collect_stmt_guarded state
+            ~context:"subgroup do-while control condition" cond body)
+        state
   | SwitchStmt { cond; body } ->
       let* state = collect_expr state cond in
       collect_stmt_guarded state ~context:"subgroup switch control condition"

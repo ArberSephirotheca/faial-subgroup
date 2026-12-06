@@ -187,6 +187,22 @@ let tests =
     ( "racy-subgroup-repeated-barrier-sites.cu",
       [ "--subgroup-size=32"; "--block-dim=32"; "--find-true-dr" ],
       1 );
+    (* A barrier inside a loop repeats, so one static phase per site cannot
+       separate the iterations: the read of iteration i and the write of
+       iteration i+1 have no barrier between them. These were reported DRF
+       while extraction never marked loop sites as repeating. *)
+    ( "racy-subgroup-loop-syncwarp.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "racy-subgroup-loop-syncthreads.cu",
+      [ "--subgroup-size=32"; "--block-dim=64" ],
+      1 );
+    (* A known false alarm: the loop fallback keeps block-barrier alignment
+       but does not order warp barriers, so the second __syncwarp is not
+       seen. *)
+    ( "drf-subgroup-loop-syncwarp-pair.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
     (* A data-race free example as long as the analysis understands typedefs. *)
     ("drf-typedef.cu", [], 0);
     (* The running example of CAV21 *)
