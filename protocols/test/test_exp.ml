@@ -179,8 +179,29 @@ let exact_div_tests =
     test_exact_div "a bare variable" i 4 None;
   ]
 
+(* [~x] is the 32-bit complement, -x - 1, in every evaluator and in
+   constant folding; it is not -x. *)
+let test_bit_not () =
+  let cases = [ (0, -1); (5, -6); (-1, 0); (0x7fffffff, -0x80000000) ] in
+  List.iter
+    (fun (x, expected) ->
+      let name = Printf.sprintf "~%d" x in
+      Alcotest.(check (result int string))
+        (name ^ " evaluates") (Ok expected)
+        (n_eval_res (Unary (N_unary.BitNot, Num x)));
+      Alcotest.(check string)
+        (name ^ " folds") (n_to_string (Num expected))
+        (n_to_string (n_bit_not (Num x)));
+      Alcotest.(check (result int32 string))
+        (name ^ " evaluates over int32") (Ok (Int32.of_int expected))
+        (Prob_exp.n_eval_res (Unary (N_unary.BitNot, Num x))))
+    cases
+
+let bit_not_tests = [ ("complement, not negation", `Quick, test_bit_not) ]
+
 let all_tests =
   [
+    ("bit not", bit_not_tests);
     ("precedence", precedence_tests);
     ("convert elision", convert_tests);
     ("convert under substitution", subst_tests);

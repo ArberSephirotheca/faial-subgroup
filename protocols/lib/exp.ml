@@ -426,7 +426,7 @@ let b_true = Bool true
 let b_false = Bool false
 
 let n_bit_not : nexp -> nexp = function
-  | Num n -> Num Int32.(of_int n |> lognot |> to_int)
+  | Num n -> Num (N_unary.eval BitNot n)
   | e -> Unary (BitNot, e)
 
 let convert (ty : Scalar.t) (arg : nexp) : nexp =
