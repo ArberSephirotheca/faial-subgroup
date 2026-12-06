@@ -1,0 +1,21 @@
+{
+  "checkout": "/Users/czy/ASPLOS/artifact/c-to-json-upstream-port",
+  "head": "9f3e0c8c93c7152c6f53f30e75dfffc513de454e",
+  "preexisting_sources": {
+    "src/CToJSON.cpp": "e7803a4cca352d659df5495ba50f70184a17389773c545cb39e76696bfb057aa",
+    "src/JSONNodeDumper.cpp": "b087de98fe6e8719a1eb89f022f54ce6a544a089e28bef797f34f583aa846061",
+    "src/JSONNodeDumper.h": "f73c7355f012c5ac5e257720d386a302d0a11d3053e86ac0545bf8161f8a5f03"
+  },
+  "preexisting_diff_scope": [
+    "src/CToJSON.cpp",
+    "src/JSONNodeDumper.cpp",
+    "src/JSONNodeDumper.h"
+  ],
+  "patch_sha256": "70e57cf22114073d238905142051d3cd022bd369e5e05f33a5240f6d4652a31a",
+  "preexisting_diff_sha256": "32b8144ef23fcdc3b3f5579ee0963f36ce733a1f982b7430b5dd0df428dcf7a3",
+  "patched_sources": {
+    "src/CToJSON.cpp": "e7803a4cca352d659df5495ba50f70184a17389773c545cb39e76696bfb057aa",
+    "src/JSONNodeDumper.cpp": "06ef178df8c09b1f6890ff63a0d9bab21cd6514270d08695b11a823c678baf0d",
+    "src/JSONNodeDumper.h": "f73c7355f012c5ac5e257720d386a302d0a11d3053e86ac0545bf8161f8a5f03"
+  }
+}

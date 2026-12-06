@@ -24,13 +24,9 @@ let conditional_access_of_summary (summary : Symbexp.AccessSummary.t) :
 
 let candidate_pairs (accesses : Symbexp.AccessSummary.t list) :
     (Symbexp.AccessSummary.t * Symbexp.AccessSummary.t) list =
-  accesses
-  |> List.mapi (fun left_idx (left : Symbexp.AccessSummary.t) ->
-      accesses
-      |> List.filteri (fun right_idx (right : Symbexp.AccessSummary.t) ->
-          right_idx >= left_idx && Access.can_conflict left.access right.access)
-      |> List.map (fun right -> (left, right)))
-  |> List.concat
+  Memory_event.Access_pair.candidate_pairs
+    ~access:(fun (a : Symbexp.AccessSummary.t) -> a.access)
+    accesses
 
 let pair_obligation ~(array_name : string) (left : Symbexp.AccessSummary.t)
     (right : Symbexp.AccessSummary.t) : Memory.obligation =

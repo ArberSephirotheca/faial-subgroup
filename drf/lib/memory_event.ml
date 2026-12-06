@@ -1,7 +1,85 @@
-(* Memory events and race obligations for the subgroup route. Ordinary MAP
-   kernels use Symbexp.Proof directly. *)
+(* Shared access-pair construction, subgroup events and race obligations.
+   Ordinary MAP kernels retain their phase-based Symbexp.Proof route. *)
 open Protocols
 open Exp
+
+(* The pair kernel is shared by phase-based subgroup checking and outstanding
+   effects. Coordinates are already projected to the two symbolic instances.
+   Byte witnesses are address/domain variables, never occurrence identity. *)
+module Access_pair = struct
+  type lifetime = Instant | Outstanding of string
+
+  type instance = {
+    access : Access.t;
+    condition : Exp.bexp;
+    actor : Exp.nexp list;
+    generation : Exp.nexp list;
+    site : string;
+    lifetime : lifetime;
+  }
+
+  let candidate_pairs ~access xs =
+    xs
+    |> List.mapi (fun i left ->
+        xs
+        |> List.filteri (fun j right ->
+            j >= i && Access.can_conflict (access left) (access right))
+        |> List.map (fun right -> (left, right)))
+    |> List.concat
+
+  let equal_coordinates left right =
+    if List.length left <> List.length right then Bool false
+    else List.map2 Exp.n_eq left right |> Exp.b_and_ex
+
+  let index_match (left : Access.t) (right : Access.t) =
+    if not (Variable.equal left.array right.array) then Bool false
+    else if List.length left.index <> List.length right.index then
+      invalid_arg "Conflicting accesses have incompatible index dimensions"
+    else
+      List.map2
+        (fun x y -> Exp.b_and (Exp.n_eq x y) (Exp.n_ge x (Num 0)))
+        left.index right.index
+      |> Exp.b_and_ex
+
+  let conflict (left : instance) (right : instance) =
+    if not (Access.can_conflict left.access right.access) then Bool false
+    else
+      let same_actor = equal_coordinates left.actor right.actor in
+      let distinct =
+        match (left.lifetime, right.lifetime) with
+        | Instant, Instant -> Exp.b_not same_actor
+        | _ ->
+            if left.site <> right.site then Bool true
+            else
+              Exp.b_not
+                (Exp.b_and same_actor
+                   (equal_coordinates left.generation right.generation))
+      in
+      Exp.b_and_ex
+        [
+          left.condition;
+          right.condition;
+          distinct;
+          index_match left.access right.access;
+        ]
+
+  let byte_access ~(mode : Access.Mode.t) (footprint : Async_effect.footprint)
+      ~(byte : Variable.t) =
+    let index =
+      Binary (N_binary.Plus Signedness.Signed, footprint.offset, Var byte)
+    in
+    let access =
+      Access.make
+        ~array:(Variable.from_name footprint.resource)
+        ~index:[ index ] ~mode
+    in
+    let condition =
+      Exp.b_and
+        (Exp.n_ge (Var byte) (Num 0))
+        (Exp.n_lt (Var byte) (Num footprint.bytes))
+    in
+    (access, condition)
+end
 
 module Subgroup_event = struct
   module SM = Inference.Subgroup_matrix
@@ -853,15 +931,7 @@ module Subgroup_obligation = struct
     | None, None -> Ok symbolic_invocation_domain_condition
 
   let index_match_condition (left : Access.t) (right : Access.t) : Exp.bexp =
-    let clauses =
-      List.map2
-        (fun left_index right_index ->
-          Exp.b_and
-            (Exp.n_eq left_index right_index)
-            (Exp.n_ge left_index (Exp.Num 0)))
-        left.index right.index
-    in
-    Exp.b_and_ex clauses
+    Access_pair.index_match left right
 
   let obligation_goal ?(globals = Variable.Set.empty)
       ?(precondition = Exp.Bool true) ?checked_block_dim ?block_dim
@@ -900,17 +970,29 @@ module Subgroup_obligation = struct
     let* subgroup_condition =
       not_ordered_by_subgroup_condition config left right
     in
+    let instance task access condition site : Access_pair.instance =
+      {
+        access;
+        condition;
+        actor = List.map (fun x -> Var (project_var task x)) Variable.tid_list;
+        generation = [];
+        site;
+        lifetime = Access_pair.Instant;
+      }
+    in
+    let conflict =
+      Access_pair.conflict
+        (instance Task.Task1 left_access left_condition "left")
+        (instance Task.Task2 right_access right_condition "right")
+    in
     Ok
       (Exp.b_and_ex
          [
            invocation_domain;
            block_index_domain_condition;
-           projected_thread_distinct;
            left_precondition;
            right_precondition;
-           left_condition;
-           right_condition;
-           index_match_condition left_access right_access;
+           conflict;
            subgroup_condition;
          ])
 
@@ -925,14 +1007,7 @@ module Subgroup_obligation = struct
 
   let candidate_pairs (accesses : conditional_access list) :
       (conditional_access * conditional_access) list =
-    accesses
-    |> List.mapi (fun left_idx left ->
-        accesses
-        |> List.filteri (fun right_idx right ->
-            right_idx >= left_idx
-            && Access.can_conflict left.access right.access)
-        |> List.map (fun right -> (left, right)))
-    |> List.concat
+    Access_pair.candidate_pairs ~access:(fun a -> a.access) accesses
 
   let obligations_of_phased ?globals ?config ?checked_block_dim ?block_dim
       (kernel : Subgroup_event.t) (phased : phased_kernel) :

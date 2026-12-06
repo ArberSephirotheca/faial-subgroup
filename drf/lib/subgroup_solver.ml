@@ -177,26 +177,62 @@ let normalize_goal_for_solver (goal : Exp.bexp) : Exp.bexp =
   in
   loop 8 (Constfold.b_opt goal)
 
-let solve_goal ?(config = default_config) (goal : Exp.bexp) : classification =
+type query_evidence = {
+  classification : classification;
+  witness : (string * string) list option;
+  smt : string;
+}
+
+let create_context config = Z3.mk_context (context_options config)
+
+(* One query/classification route for ordinary subgroup predicates and quantified
+   lifetime obligations. The latter build Int formulas directly: no inherited
+   constant-folding, bit-vector fallback or thread-distinctness assumption. *)
+let solve_query ?(config = default_config) ?context encode : query_evidence =
+  let smt = ref "" in
+  let failed classification = { classification; witness = None; smt = !smt } in
   try
-    let ctx = Z3.mk_context (context_options config) in
+    let ctx =
+      match context with Some ctx -> ctx | None -> create_context config
+    in
     let solver = mk_solver config ctx in
-    Solver.add solver
-      [
-        b_to_expr config ctx
-          (Predicates.b_inline goal |> normalize_goal_for_solver);
-      ];
+    Solver.add solver [ encode ctx ];
+    let logic =
+      match config.logic with
+      | Some logic -> "(set-logic " ^ logic ^ ")\n"
+      | None -> ""
+    in
+    smt := logic ^ Solver.to_string solver ^ "\n(check-sat)\n";
     match Solver.check solver [] with
-    | UNSATISFIABLE -> Solver_unsat_drf
-    | SATISFIABLE -> Solver_sat_racy
+    | UNSATISFIABLE -> failed Solver_unsat_drf
+    | SATISFIABLE ->
+        let witness =
+          Solver.get_model solver
+          |> Option.map (fun model ->
+              Z3.Model.get_const_decls model
+              |> List.map (fun d ->
+                  ( Z3.Symbol.to_string (Z3.FuncDecl.get_name d),
+                    match Z3.Model.get_const_interp model d with
+                    | Some value -> Z3.Expr.to_string value
+                    | None -> "unassigned" )))
+        in
+        { classification = Solver_sat_racy; witness; smt = !smt }
     | UNKNOWN ->
-        Solver.get_reason_unknown solver |> classification_of_unknown_reason
+        failed
+          (Solver.get_reason_unknown solver |> classification_of_unknown_reason)
   with
   | Gen_z3.Not_implemented reason ->
-      Unsupported ("not_implemented: " ^ normalize_reason reason)
+      failed (Unsupported ("not_implemented: " ^ normalize_reason reason))
   | Gen_z3.Preprocessing_error reason ->
-      Unsupported ("preprocessing_error: " ^ normalize_reason reason)
-  | Z3.Error reason -> Unsupported ("z3_error: " ^ normalize_reason reason)
+      failed (Unsupported ("preprocessing_error: " ^ normalize_reason reason))
+  | Z3.Error reason ->
+      failed (Unsupported ("z3_error: " ^ normalize_reason reason))
+
+let solve_goal ?(config = default_config) (goal : Exp.bexp) : classification =
+  (solve_query ~config (fun ctx ->
+       b_to_expr config ctx
+         (Predicates.b_inline goal |> normalize_goal_for_solver)))
+    .classification
 
 let evidence_of_obligation ?(classification = None) ?(config = default_config)
     (obligation : Memory.obligation) : obligation_evidence =
@@ -901,7 +937,7 @@ let memory_verdict_of_classifications (classifications : classification list) :
 
 let memory_verdict_of_report (report : report) : memory_verdict =
   report.obligations
-  |> List.map (fun evidence -> evidence.classification)
+  |> List.map (fun (evidence : obligation_evidence) -> evidence.classification)
   |> memory_verdict_of_classifications
 
 let memory_verdict : memory_outcome -> memory_verdict = function
@@ -977,7 +1013,8 @@ module Counts = struct
 
   let of_report (report : report) : t =
     report.obligations
-    |> List.map (fun evidence -> evidence.classification)
+    |> List.map (fun (evidence : obligation_evidence) ->
+        evidence.classification)
     |> List.fold_left add_classification empty
 
   let unsupported_boundary : t = { empty with unsupported = 1 }
@@ -1031,14 +1068,20 @@ let memory_evidence_lines : memory_outcome -> string list = function
 
 let supplement_with_protocol ~(protocol : memory_outcome)
     (primary : memory_outcome) : memory_outcome =
-  match primary, protocol with
+  match (primary, protocol) with
   | Memory_report primary, Memory_loop_protocol protocol ->
-      Memory_loop_protocol { protocol with
-        classifications =
-          List.map (fun e -> e.classification) primary.obligations
-          @ protocol.classifications;
-        evidence = List.map obligation_evidence_to_string primary.obligations
-          @ protocol.evidence }
+      Memory_loop_protocol
+        {
+          protocol with
+          classifications =
+            List.map
+              (fun (e : obligation_evidence) -> e.classification)
+              primary.obligations
+            @ protocol.classifications;
+          evidence =
+            List.map obligation_evidence_to_string primary.obligations
+            @ protocol.evidence;
+        }
   | _ -> primary
 
 let summary_lines ?uniformity (outcome : memory_outcome) : string list =

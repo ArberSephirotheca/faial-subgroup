@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "kernel": "native_copy",
+  "block_dim": [2, 1, 1],
+  "grid_dim": [1, 1, 1],
+  "parameters": {"N": {"min": 0, "max": 1000}},
+  "allocations": {"src": {"bytes": "8*N"}, "dst": {"bytes": "8*N"}},
+  "timeout_ms": 1000
+}

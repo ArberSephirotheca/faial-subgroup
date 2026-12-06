@@ -1515,7 +1515,11 @@ module Make (L : Logger) = struct
             |> List.map (fun (o : D_lang.Expr.t Asm.operand) ->
                    try_to_nexp o.expr)
           in
-          (match Ptx.parse ?loc:a.loc ~operands a.asm_string with
+          (* [parse_kernel] marks this kernel unsupported before the ordinary
+             pipeline can consume its projection. The marker propagates
+             through device helpers in [Imp.Inline_calls]. *)
+          if Ptx.has_async_effect a.asm_string then Infer_stmt.Skip
+          else (match Ptx.parse ?loc:a.loc ~operands a.asm_string with
            | Some s -> Infer_stmt.Sync s
            | None ->
                L.warning (fun () ->
@@ -1678,6 +1682,21 @@ module Make (L : Logger) = struct
   let parse_kernel ?(report = fun (_ : unit -> string) -> ())
       (ctx : Context.t) (k : D_lang.Kernel.t) :
       Context.t * Imp.Kernel.t =
+    let unsupported_async, _ =
+      D_lang.Stmt.st_map
+        (fun stmt found ->
+          let found =
+            match found, stmt with
+            | None, D_lang.Stmt.AsmStmt asm
+              when Ptx.has_async_effect asm.asm_string ->
+                Some
+                  (Imp.Rejected_kernel.Reason.UnsupportedAsyncAsm
+                     { location = asm.loc; template = asm.asm_string })
+            | _ -> found
+          in
+          found, stmt)
+        k.code None
+    in
     let ctx = Context.set_scope (Imp.Function_id.qualifier k.id) ctx in
     (* Parse kernel parameters *)
     let expand_vectors =
@@ -1778,12 +1797,15 @@ module Make (L : Logger) = struct
         grid_dim = None;
         return;
         unsupported =
-          D_lang.Stmt.assigned_call
-            ~resolved:(fun func arg_count ->
-              Context.lookup_sig func arg_count ctx |> returns_location)
-            k.code
-          |> Option.map (fun location ->
-                 Imp.Rejected_kernel.Reason.WriteThroughCall { location });
+          (match unsupported_async with
+          | Some _ -> unsupported_async
+          | None ->
+              D_lang.Stmt.assigned_call
+                ~resolved:(fun func arg_count ->
+                  Context.lookup_sig func arg_count ctx |> returns_location)
+                k.code
+              |> Option.map (fun location ->
+                     Imp.Rejected_kernel.Reason.WriteThroughCall { location }));
       } )
 
   let parse_program ?(policy = Opaque_call_policy.default)
