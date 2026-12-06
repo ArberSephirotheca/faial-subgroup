@@ -284,6 +284,31 @@ let test_subgroup_index_control_is_uniform_with_explicit_config () : unit =
     "subgroup-index control is uniform" "drf"
     (Uniformity.verdict_to_string (Uniformity.function_verdict result))
 
+(* Under CUDA's linear rule, threadIdx.x / 32 and threadIdx.y can differ
+   inside one warp, so neither makes control uniform by itself. *)
+let test_thread_coordinates_vary_under_linear_mapping () : unit =
+  let target_config =
+    SM.Target_config.cuda_linear (SM.Target_config.subgroup_size_exn 32)
+  in
+  let verdict condition =
+    Uniformity.check_kernel
+      ~uniform_vars:(Variable.Set.singleton (var "subgroup"))
+      ~site_controls:[ (13, Uniformity.control ~conditions:[ condition ]) ]
+      (kernel ~target_config [ matrix_store 13 ])
+    |> expect_uniformity_ok |> Uniformity.function_verdict
+    |> Uniformity.verdict_to_string
+  in
+  Alcotest.(check (list string))
+    "subgroup index and threadIdx.y are not uniform"
+    [ "undefined_behavior"; "undefined_behavior" ]
+    [
+      verdict
+        (Exp.n_eq
+           (Exp.n_div (Exp.Var Variable.tid_x) (Exp.Num 32))
+           (Exp.Var (var "subgroup")));
+      verdict (Exp.n_eq (Exp.Var Variable.tid_y) (Exp.Num 0));
+    ]
+
 let test_subgroup_index_control_requires_config () : unit =
   let kernel =
     kernel ~target_config:SM.Target_config.missing_cuda [ matrix_store 12 ]
@@ -1262,6 +1287,8 @@ let tests : unit Alcotest.test_case list =
     ( "subgroup index control requires config",
       `Quick,
       test_subgroup_index_control_requires_config );
+    ( "thread coordinates vary under the linear mapping", `Quick,
+      test_thread_coordinates_vary_under_linear_mapping );
     ( "thread y/z control requires config",
       `Quick,
       test_thread_yz_control_requires_config );

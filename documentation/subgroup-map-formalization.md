@@ -160,24 +160,35 @@ generation live in `drf/lib/memory_event.ml`. Uniformity checking lives in
 
 ### Target Configuration
 
-Subgroup semantics require an explicit target configuration:
+Subgroup semantics require an explicit target configuration. CUDA numbers
+the threads of a block by a linear id and puts each run of `subgroup_size`
+consecutive ids in one warp:
 
 ```text
-cfg = cuda_x_contiguous(subgroup_size)
+linear(i) = i.threadIdx.x
+            + blockDim.x * (i.threadIdx.y + blockDim.y * i.threadIdx.z)
+
+cuda_linear(subgroup_size):
+  same_subgroup_cfg(i, j) =
+    floor(linear(i) / subgroup_size) = floor(linear(j) / subgroup_size)
+
+cuda_x_contiguous(subgroup_size):
+  same_subgroup_cfg(i, j) =
+    i.threadIdx.y = j.threadIdx.y
+    and i.threadIdx.z = j.threadIdx.z
+    and floor(i.threadIdx.x / subgroup_size)
+        = floor(j.threadIdx.x / subgroup_size)
 ```
 
-For CUDA-like kernels, the current supported mapping is:
-
-```text
-same_subgroup_cfg(i, j) =
-  i.threadIdx.y = j.threadIdx.y
-  and i.threadIdx.z = j.threadIdx.z
-  and floor(i.threadIdx.x / subgroup_size)
-      = floor(j.threadIdx.x / subgroup_size)
-```
-
-`Inference.Subgroup_matrix.Target_config.same_subgroup` implements this
-predicate. Without `--subgroup-size`, the CLI sends every kernel, including
+The two predicates agree when `blockDim.x` is a multiple of `subgroup_size`
+or `blockDim.y = blockDim.z = 1`. `Target_config.cuda_for_block_dim` picks
+`cuda_x_contiguous` only when the block size of the analysis is concrete and
+meets that condition, and `cuda_linear` otherwise, including under
+`--all-dims` and a launch contract without a concrete block size. For example,
+in a (48, 2) block, warp 1 holds threads (32..47, 0) and (0..15, 1).
+`Inference.Subgroup_matrix.Target_config.same_subgroup` implements both
+predicates. With symbolic block sizes the linear predicate is nonlinear, and a
+solver `unknown` is never a pass. Without `--subgroup-size`, the CLI sends every kernel, including
 subgroup and WMMA kernels, through the ordinary path. A missing subgroup size
 is an error (`Missing_subgroup_config`) only for callers of the
 `Subgroup_source.route_program` API that pass no target configuration. The
@@ -359,8 +370,9 @@ uniform:
   blockIdx.*
   blockDim.*
   gridDim.*
-  threadIdx.y, threadIdx.z under x-contiguous subgroup mapping
-  threadIdx.x / subgroup_size when divisor matches cfg.subgroup_size
+  threadIdx.y, threadIdx.z under cuda_x_contiguous
+  threadIdx.x / subgroup_size under cuda_x_contiguous, when the divisor
+    matches cfg.subgroup_size
   variables explicitly recorded as uniform
 
 nonuniform:
@@ -434,8 +446,8 @@ kernel-specific relations such as `C / H = HEAD_SIZE`.
 The local implementation adds the following logical concepts.
 
 1. Explicit subgroup target configuration.
-   The subgroup route requires a CUDA-like x-contiguous subgroup mapping and a
-   concrete subgroup size (`--subgroup-size`). Without that option,
+   The subgroup route requires a CUDA-like subgroup mapping and a concrete
+   subgroup size (`--subgroup-size`); the block size selects the mapping. Without that option,
    subgroup/WMMA kernels take the ordinary path.
 
 2. Subgroup phase keys.

@@ -43,8 +43,19 @@ module Target_config = struct
   type subgroup_size = int
   type thread_projection = { x : Variable.t; y : Variable.t; z : Variable.t }
 
+  (* CUDA numbers the threads of a block by the linear id
+       threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z)
+     and puts each run of [subgroup_size] consecutive ids in one warp.
+     [Linear_thread_idx] is that rule. [Thread_idx_x_contiguous] is the
+     simpler rule "equal threadIdx.y and threadIdx.z, and equal
+     threadIdx.x / subgroup_size". It agrees with CUDA only when blockDim.x
+     is a multiple of the size or blockDim.y = blockDim.z = 1, so
+     [cuda_for_block_dim] picks it only when a concrete block size shows
+     that. Only under it are threadIdx.y, threadIdx.z, and
+     threadIdx.x / size the same in every thread of a subgroup. *)
   type cuda_lane_mapping =
     | Thread_idx_x_contiguous of { subgroup_size : subgroup_size }
+    | Linear_thread_idx of { subgroup_size : subgroup_size }
 
   type cuda_config = { lane_mapping : cuda_lane_mapping }
   type t = Cuda of cuda_config | Missing of { target : target }
@@ -74,6 +85,19 @@ module Target_config = struct
 
   let cuda_x_contiguous (subgroup_size : subgroup_size) : t =
     Cuda { lane_mapping = Thread_idx_x_contiguous { subgroup_size } }
+
+  let cuda_linear (subgroup_size : subgroup_size) : t =
+    Cuda { lane_mapping = Linear_thread_idx { subgroup_size } }
+
+  let x_contiguous_matches_cuda (subgroup_size : subgroup_size)
+      (block_dim : Dim3.t) : bool =
+    block_dim.x mod subgroup_size = 0 || (block_dim.y = 1 && block_dim.z = 1)
+
+  let cuda_for_block_dim (subgroup_size : subgroup_size) :
+      Dim3.t option -> t = function
+    | Some block_dim when x_contiguous_matches_cuda subgroup_size block_dim ->
+        cuda_x_contiguous subgroup_size
+    | Some _ | None -> cuda_linear subgroup_size
 
   let missing_cuda : t = Missing { target = Cuda_like }
 
@@ -105,6 +129,16 @@ module Target_config = struct
           (Exp.n_eq
              (subgroup_index left.x subgroup_size)
              (subgroup_index right.x subgroup_size))
+    | Linear_thread_idx { subgroup_size } ->
+        let linear (thread : thread_projection) : Exp.nexp =
+          Exp.n_plus (Exp.Var thread.x)
+            (Exp.n_mult (Exp.Var Variable.bdim_x)
+               (Exp.n_plus (Exp.Var thread.y)
+                  (Exp.n_mult (Exp.Var Variable.bdim_y) (Exp.Var thread.z))))
+        in
+        Exp.n_eq
+          (Exp.n_div (linear left) (Exp.Num subgroup_size))
+          (Exp.n_div (linear right) (Exp.Num subgroup_size))
 
   let same_subgroup (config : t) ~(left : thread_projection)
       ~(right : thread_projection) : (Exp.bexp, error) result =
@@ -115,15 +149,26 @@ module Target_config = struct
           (Unsupported_target_configuration
              { target; reason = "missing explicit subgroup lane mapping" })
 
-  let cuda_x_contiguous_subgroup_size : t -> subgroup_size option = function
-    | Cuda { lane_mapping = Thread_idx_x_contiguous { subgroup_size } } ->
+  let cuda_subgroup_size : t -> subgroup_size option = function
+    | Cuda
+        {
+          lane_mapping =
+            ( Thread_idx_x_contiguous { subgroup_size }
+            | Linear_thread_idx { subgroup_size } );
+        } ->
         Some subgroup_size
     | Missing _ -> None
+
+  let x_contiguous : t -> bool = function
+    | Cuda { lane_mapping = Thread_idx_x_contiguous _ } -> true
+    | Cuda { lane_mapping = Linear_thread_idx _ } | Missing _ -> false
 
   let to_string : t -> string = function
     | Cuda { lane_mapping = Thread_idx_x_contiguous { subgroup_size } } ->
         Printf.sprintf "cuda-like(threadIdx.x-contiguous(size=%d))"
           subgroup_size
+    | Cuda { lane_mapping = Linear_thread_idx { subgroup_size } } ->
+        Printf.sprintf "cuda-like(linear-thread-id(size=%d))" subgroup_size
     | Missing { target } ->
         Printf.sprintf "%s(missing subgroup mapping)" (target_to_string target)
 end

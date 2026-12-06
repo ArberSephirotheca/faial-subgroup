@@ -51,8 +51,12 @@ turn a racy kernel into a pass.
   row's other facts reach it only through the loop fallback.
   `--check-pre-sat` detects inconsistent facts, not wrong ones.
 - **The subgroup mapping.** The subgroup width comes from `--subgroup-size`
-  with an x-contiguous CUDA thread mapping. It is never inferred from a
-  source variable.
+  and is never inferred from a source variable. Warps follow CUDA's rule:
+  runs of consecutive linear thread ids
+  `x + blockDim.x * (y + blockDim.y * z)`. The simpler rule (equal `y` and
+  `z`, equal `x / width`) is used only when the block size of the analysis
+  is concrete and `blockDim.x` is a multiple of the width or
+  `blockDim.y = blockDim.z = 1`. The block size itself is a launch fact.
 - **The solver and its encoding.** Z3's `unsat` answers and the OCaml
   encoding of each obligation are trusted.
 
@@ -61,7 +65,10 @@ turn a racy kernel into a pass.
 The gaps below cause false alarms or explicit errors, not missed races; a
 missed race is a bug. Builds before 2026-12-05 had one: extraction never
 marked a loop site as repeating, so on the subgroup route a race between two
-iterations of a loop with a barrier was reported `drf_full: drf`. Check
+iterations of a loop with a barrier was reported `drf_full: drf`. Builds
+before 2026-12-06 had another: the subgroup route used the simpler warp rule
+for every block size, so in a block such as (48, 2) or (16, 2) it could miss
+a race or a warp operation that only part of a warp reaches. Check
 subgroup-route results from those builds again.
 
 - A barrier inside a loop sends the memory check to the aligned loop

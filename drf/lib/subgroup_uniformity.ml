@@ -175,7 +175,7 @@ let is_known_subgroup_uniform_builtin (x : Variable.t) : bool =
 
 let thread_coordinate_is_subgroup_uniform ~(config : SM.Target_config.t)
     (x : Variable.t) : bool =
-  Option.is_some (SM.Target_config.cuda_x_contiguous_subgroup_size config)
+  SM.Target_config.x_contiguous config
   && (Variable.equal x Variable.tid_y || Variable.equal x Variable.tid_z)
 
 let is_lane_variable (x : Variable.t) : bool =
@@ -193,7 +193,7 @@ let is_explicit_uniform_var ~(uniform_vars : Variable.Set.t) (x : Variable.t) :
 
 let subgroup_size_value (config : SM.Target_config.t) :
     (int option, error) result =
-  match SM.Target_config.cuda_x_contiguous_subgroup_size config with
+  match SM.Target_config.cuda_subgroup_size config with
   | Some size -> Ok (Some (SM.Target_config.subgroup_size_value size))
   | None -> Ok None
 
@@ -234,7 +234,7 @@ let rec nexp_is_subgroup_uniform ~(config : SM.Target_config.t)
         || is_explicit_uniform_var ~uniform_vars x)
   | Binary (Div _, Var x, Num size) when Variable.equal x Variable.tid_x ->
       let* subgroup_size = require_subgroup_size config in
-      Ok (Int.equal size subgroup_size)
+      Ok (SM.Target_config.x_contiguous config && Int.equal size subgroup_size)
   | Binary (Mod _, Var x, _) when Variable.equal x Variable.tid_x -> Ok false
   | Binary (_, left, right) -> both left right
   | Unary (_, expr) ->
