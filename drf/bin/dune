@@ -9,3 +9,9 @@
   cmdliner printbox printbox-text z3
   ; 1st-party
   stage0 protocols protocols_parsing drf drf_genie inference))
+
+(executable
+ (name async_main)
+ (public_name faial-async)
+ (modules async_main)
+ (libraries drf inference yojson))

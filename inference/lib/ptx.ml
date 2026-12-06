@@ -1,6 +1,33 @@
 open Stage0
 open Protocols
 
+(* Detection is deliberately broader than admission: legacy lowering must not
+   erase an unsupported asynchronous instruction and then prove its remainder. *)
+let has_async_effect text =
+  let contains needle =
+    try
+      ignore (Str.search_forward (Str.regexp_string needle) text 0);
+      true
+    with Not_found -> false
+  in
+  List.exists contains [ ".async"; "_async"; "mbarrier."; "tcgen05." ]
+
+type classic_async = Copy4 | Commit | Wait0
+
+(* A deliberately complete-template decoder. Operands and constraints are
+   checked by Async_source; no suffix or additional instruction is discarded. *)
+let classic_async text =
+  let compact =
+    String.to_seq text
+    |> Seq.filter (function ' ' | '\t' | '\r' | '\n' -> false | _ -> true)
+    |> String.of_seq
+  in
+  match compact with
+  | "cp.async.ca.shared.global[%0],[%1],4;" -> Some Copy4
+  | "cp.async.commit_group;" -> Some Commit
+  | "cp.async.wait_group0;" -> Some Wait0
+  | _ -> None
+
 (* V2 scope: accept `bar.{sync,arrive}[.aligned]` and
    `barrier.{sync,arrive}[.aligned]`. Each numeric operand may be either
    a literal integer or a `%N` placeholder; placeholders are resolved by

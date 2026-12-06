@@ -703,6 +703,13 @@ and parse_decl (j : json) : c_decl option j_result =
         inits
     in
     let* attrs = map parse_attr attrs in
+    (* Preserve an explicit exporter storage-duration fact. Absence stays
+       absent so native consumers can reject legacy lossy exports. *)
+    let* local_storage = with_opt_field "hasLocalStorage" cast_bool o in
+    let attrs = match local_storage with
+      | Some true -> "faial_storage_automatic" :: attrs
+      | Some false -> "faial_storage_nonautomatic" :: attrs
+      | None -> attrs in
     (* cu-to-json flags a file-scope global it proves is never written as
        [mutated: false]; record that as a synthetic attr so the lowering
        may fold its initializer. An absent field defaults to mutable,

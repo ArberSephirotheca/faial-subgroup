@@ -1,0 +1,767 @@
+{
+  "scope": "Native typed CUDA source subset; configured disjoint allocations and CUDA ABI premises. Drained wait_group 0 path, no claim of overlapped wait_group 1 correspondence.",
+  "cases": [
+    {
+      "name": "native_zero",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 0
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17"
+      ],
+      "expected_verdict": "verified",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "verified",
+        "finalization": "verified"
+      }
+    },
+    {
+      "name": "native_one",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 1,
+            "max": 1
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17"
+      ],
+      "expected_verdict": "verified",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "verified",
+        "finalization": "verified"
+      }
+    },
+    {
+      "name": "native_symbolic",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17"
+      ],
+      "expected_verdict": "verified",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "verified",
+        "finalization": "verified"
+      }
+    },
+    {
+      "name": "native_one_slot_repaired",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DONE_SLOT"
+      ],
+      "expected_verdict": "verified",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "verified",
+        "finalization": "verified"
+      }
+    },
+    {
+      "name": "native_missing_wait",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_NO_WAIT"
+      ],
+      "expected_verdict": "violation",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "violation",
+        "finalization": "violation"
+      }
+    },
+    {
+      "name": "native_missing_commit",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_NO_COMMIT"
+      ],
+      "expected_verdict": "violation",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "violation",
+        "finalization": "violation"
+      }
+    },
+    {
+      "name": "native_missing_publication",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_NO_READY"
+      ],
+      "expected_verdict": "violation",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "violation",
+        "finalization": "verified"
+      }
+    },
+    {
+      "name": "native_early_reuse",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DONE_SLOT",
+        "-DFAULT_NO_REUSE"
+      ],
+      "expected_verdict": "violation",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "violation",
+        "finalization": "verified"
+      }
+    },
+    {
+      "name": "native_missing_participant",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_PARTICIPANT"
+      ],
+      "expected_verdict": "violation",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "violation",
+        "memory_ordering": "unknown",
+        "finalization": "verified"
+      }
+    },
+    {
+      "name": "native_wait_one_unsupported",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_WAIT_ONE"
+      ],
+      "expected_verdict": "unknown",
+      "expected_properties": {
+        "access_bounds": "unknown",
+        "participation": "unknown",
+        "memory_ordering": "unknown",
+        "finalization": "unknown"
+      },
+      "expected_reason": "Unsupported full inline PTX"
+    },
+    {
+      "name": "native_trailing_helper_unsupported",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_HELPER"
+      ],
+      "expected_verdict": "unknown",
+      "expected_properties": {
+        "access_bounds": "unknown",
+        "participation": "unknown",
+        "memory_ordering": "unknown",
+        "finalization": "unknown"
+      },
+      "expected_reason": "Unsupported native statement"
+    },
+    {
+      "name": "native_overflow_unsupported",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_OVERFLOW"
+      ],
+      "expected_verdict": "unknown",
+      "expected_properties": {
+        "access_bounds": "unknown",
+        "participation": "unknown",
+        "memory_ordering": "unknown",
+        "finalization": "unknown"
+      },
+      "expected_reason": "Native arithmetic/conversion may overflow"
+    },
+    {
+      "name": "native_address_unsupported",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_ADDRESS"
+      ],
+      "expected_verdict": "unknown",
+      "expected_properties": {
+        "access_bounds": "unknown",
+        "participation": "unknown",
+        "memory_ordering": "unknown",
+        "finalization": "unknown"
+      },
+      "expected_reason": "Copy destination is not a validated shared address"
+    },
+    {
+      "name": "native_static_local_unsupported",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_STATIC_LOCAL"
+      ],
+      "expected_verdict": "unknown",
+      "expected_properties": {
+        "access_bounds": "unknown",
+        "participation": "unknown",
+        "memory_ordering": "unknown",
+        "finalization": "unknown"
+      },
+      "expected_reason": "Native locals require explicit automatic storage duration metadata"
+    },
+    {
+      "name": "native_static_loop_unsupported",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DFAULT_STATIC_LOOP"
+      ],
+      "expected_verdict": "unknown",
+      "expected_properties": {
+        "access_bounds": "unknown",
+        "participation": "unknown",
+        "memory_ordering": "unknown",
+        "finalization": "unknown"
+      },
+      "expected_reason": "Native locals require explicit automatic storage duration metadata"
+    },
+    {
+      "name": "native_signed_loop",
+      "source": "copy.cu",
+      "config": {
+        "schema_version": 1,
+        "kernel": "native_copy",
+        "block_dim": [
+          2,
+          1,
+          1
+        ],
+        "grid_dim": [
+          1,
+          1,
+          1
+        ],
+        "parameters": {
+          "N": {
+            "min": 0,
+            "max": 1000
+          }
+        },
+        "allocations": {
+          "src": {
+            "bytes": "8*N"
+          },
+          "dst": {
+            "bytes": "8*N"
+          }
+        },
+        "timeout_ms": 1000
+      },
+      "compiler_args": [
+        "--cuda-gpu-arch=sm_80",
+        "--cuda-device-only",
+        "-std=c++17",
+        "-DSIGNED_LOOP"
+      ],
+      "expected_verdict": "verified",
+      "expected_properties": {
+        "access_bounds": "verified",
+        "participation": "verified",
+        "memory_ordering": "verified",
+        "finalization": "verified"
+      }
+    }
+  ],
+  "ordinary_cases": [
+    {
+      "name": "ordinary_in_mixed_source",
+      "source": "copy.cu",
+      "kernel": "ordinary_safe",
+      "expected_status": "drf"
+    },
+    {
+      "name": "async_legacy_rejected",
+      "source": "copy.cu",
+      "kernel": "native_copy",
+      "expected_status": "rejected",
+      "expected_reason": "unsupported-async-asm"
+    },
+    {
+      "name": "async_helper_legacy_rejected",
+      "source": "copy.cu",
+      "kernel": "async_helper_caller",
+      "expected_status": "rejected",
+      "expected_reason": "unsupported-async-asm"
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 (tests
  (names
     test_dlang
+    test_async_rejection
+    test_async_source
     test_signature_db
     test_host_translate
     test_subgroup_matrix

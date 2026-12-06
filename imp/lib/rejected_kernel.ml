@@ -6,6 +6,7 @@ module Reason = struct
     | UndefinedKernel of { path : string list }
     | UnnamedRegion of { location : Location.t; region : string }
     | WriteThroughCall of { location : Location.t }
+    | UnsupportedAsyncAsm of { location : Location.t option; template : string }
 
   let to_string : t -> string = function
     | RecursiveCall _ -> "recursive calls are unsupported"
@@ -13,6 +14,7 @@ module Reason = struct
         "called a function that cannot be analyzed (missing function body)"
     | UnnamedRegion _ -> "unsupported field access"
     | WriteThroughCall _ -> "unsupported assignment target"
+    | UnsupportedAsyncAsm _ -> "async assembly requires lifetime-aware analysis"
 
   let hint : t -> string option = function
     | RecursiveCall { path } ->
@@ -33,21 +35,29 @@ module Reason = struct
           "Assigning to what a function returns needs the location it returns, \
            and a function is analyzed for the value it returns. Assign through \
            the pointer or the array itself."
+    | UnsupportedAsyncAsm { template; _ } ->
+        Some
+          ("The ordinary protocol cannot discard the outstanding effects of "
+         ^ template
+         ^ ". Use the admitted Faial async source route; unsupported async \
+            instructions remain Unknown.")
 
   let label : t -> string = function
     | RecursiveCall _ -> "recursive-call"
     | UndefinedKernel _ -> "undefined-kernel"
     | UnnamedRegion _ -> "unnamed-region"
     | WriteThroughCall _ -> "write-through-call"
+    | UnsupportedAsyncAsm _ -> "unsupported-async-asm"
 
   let path : t -> string list = function
     | RecursiveCall { path } | UndefinedKernel { path } -> path
-    | UnnamedRegion _ | WriteThroughCall _ -> []
+    | UnnamedRegion _ | WriteThroughCall _ | UnsupportedAsyncAsm _ -> []
 
   let location : t -> Location.t option = function
     | RecursiveCall _ | UndefinedKernel _ -> None
     | UnnamedRegion { location; _ } | WriteThroughCall { location } ->
         Some location
+    | UnsupportedAsyncAsm { location; _ } -> location
 end
 
 type t = { kernel : string; reason : Reason.t }

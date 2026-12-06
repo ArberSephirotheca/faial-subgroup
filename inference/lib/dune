@@ -2,5 +2,4 @@
 
 (library
   (name inference)
-  (libraries imp stage0 protocols))
-
+  (libraries imp stage0 protocols protocols_parsing))

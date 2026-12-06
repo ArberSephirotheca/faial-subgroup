@@ -2997,6 +2997,13 @@ and collect_stmt (state : collect_state) (stmt : D_lang.Stmt.t) :
       Error
         (Unsupported_participation_control
            { kernel = state.kernel_name; control = "goto" })
+  | AsmStmt asm when Ptx.has_async_effect asm.asm_string ->
+      Error
+        (Unsupported_expression
+           {
+             context = "async assembly requires lifetime-aware analysis before phase splitting";
+             expr = asm.asm_string;
+           })
   | Skip | ReturnStmt None | AsmStmt _ | BarrierOp _ | LambdaDecl _ -> Ok state
   | ReturnStmt (Some expr) ->
       let state =

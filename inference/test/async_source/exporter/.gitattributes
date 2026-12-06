@@ -1,0 +1,2 @@
+# Patch context preserves the external checkout's exact whitespace.
+*.patch -whitespace

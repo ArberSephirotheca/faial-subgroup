@@ -1,0 +1,1634 @@
+diff --git a/src/CToJSON.cpp b/src/CToJSON.cpp
+index b4a2f0f..1c45d1c 100644
+--- a/src/CToJSON.cpp
++++ b/src/CToJSON.cpp
+@@ -9,6 +9,8 @@
+ 
+ // Declares clang::ASTUnit -- one input, parsed and retained.
+ #include "clang/Frontend/ASTUnit.h"
++#include "clang/AST/RecursiveASTVisitor.h"
++#include "clang/Sema/Sema.h"
+ #include "clang/Tooling/CommonOptionsParser.h"
+ #include "clang/Tooling/Tooling.h"
+ // Declares llvm::cl::extrahelp.
+@@ -81,6 +83,23 @@ static void error(Twine Message) {
+   exit(1);
+ }
+ 
++// A template entry point can reference a concrete helper whose body Clang
++// defers until the entry point is instantiated. Analysis needs that body too.
++class DeviceDefinitions : public RecursiveASTVisitor<DeviceDefinitions> {
++public:
++  std::vector<FunctionDecl *> Pending;
++  bool shouldVisitTemplateInstantiations() const { return true; }
++  bool VisitFunctionDecl(FunctionDecl *FD) {
++    if (!FD->hasAttr<CUDADeviceAttr>() || FD->doesThisDeclarationHaveABody() ||
++        FD->isDependentContext() || !FD->isReferenced())
++      return true;
++    const FunctionDecl *Pattern = FD->getTemplateInstantiationPattern();
++    if (Pattern && Pattern->doesThisDeclarationHaveABody())
++      Pending.push_back(FD);
++    return true;
++  }
++};
++
+ #ifdef __EMSCRIPTEN__
+ // Clang finds its own headers -- stddef.h, stdarg.h, the intrinsics -- in a
+ // resource directory it derives from the running executable's path. That
+@@ -159,6 +178,14 @@ int main(int argc, const char **argv) {
+   std::vector<ASTContext *> Units;
+   Units.reserve(ASTs.size());
+   for (const auto &AST : ASTs) {
++    if (AST->hasSema()) {
++      DeviceDefinitions Definitions;
++      Definitions.TraverseDecl(AST->getASTContext().getTranslationUnitDecl());
++      for (FunctionDecl *FD : Definitions.Pending)
++        AST->getSema().InstantiateFunctionDefinition(
++            FD->getLocation(), FD, /*Recursive=*/true,
++            /*DefinitionRequired=*/true, /*AtEndOfTU=*/true);
++    }
+     // buildASTs only reports whether a unit could be constructed at all: a
+     // source that failed to compile still yields an ASTUnit, so on its own it
+     // would turn a fatal error into exit 0. run() failed the invocation on any
+@@ -196,7 +223,7 @@ int main(int argc, const char **argv) {
+   Opts.LaunchParams = LaunchParams.getValue();
+   Opts.InlineCtorFields = InlineCtorFields.getValue();
+ 
+-  JSONDumper::dumpProgram(*Backend, Units, Opts);
++  CToJSONDumper::dumpProgram(*Backend, Units, Opts);
+   Backend->flush();
+ 
+   Out.keep();
+diff --git a/src/JSONNodeDumper.cpp b/src/JSONNodeDumper.cpp
+index ff040ee..29e5907 100644
+--- a/src/JSONNodeDumper.cpp
++++ b/src/JSONNodeDumper.cpp
+@@ -1,4 +1,4 @@
+-//===--- JSONNodeDumper.h - Printing of AST nodes to JSON -----------------===//
++//===--- CToJSONNodeDumper.h - Printing of AST nodes to JSON -----------------===//
+ //
+ //                     The LLVM Compiler Infrastructure
+ //
+@@ -24,7 +24,7 @@
+ #endif
+ using namespace clang;
+ 
+-void JSONNodeDumper::Visit(const concepts::Requirement *R) {
++void CToJSONNodeDumper::Visit(const concepts::Requirement *R) {
+    if (!R)
+      return;
+   
+@@ -53,7 +53,7 @@ void JSONNodeDumper::Visit(const concepts::Requirement *R) {
+                        R->containsUnexpandedParameterPack());
+  }
+  
+-void JSONNodeDumper::Visit(const Attr *A) {
++void CToJSONNodeDumper::Visit(const Attr *A) {
+   const char *AttrName = nullptr;
+   switch (A->getKind()) {
+ #define ATTR(X)                                                                \
+@@ -84,7 +84,7 @@ void JSONNodeDumper::Visit(const Attr *A) {
+   InnerAttrVisitor::Visit(A);
+ }
+ 
+-void JSONNodeDumper::Visit(const Stmt *S) {
++void CToJSONNodeDumper::Visit(const Stmt *S) {
+   if (!S)
+     return;
+ 
+@@ -99,7 +99,7 @@ void JSONNodeDumper::Visit(const Stmt *S) {
+   InnerStmtVisitor::Visit(S);
+ }
+ 
+-void JSONNodeDumper::Visit(const Type *T) {
++void CToJSONNodeDumper::Visit(const Type *T) {
+   dumpId(T);
+   // A null type reaches here from the traverser: VisitUsingShadowDecl hands it
+   // TypeDecl::getTypeForDecl(), which is null for a typedef whose TypedefType
+@@ -119,14 +119,14 @@ void JSONNodeDumper::Visit(const Type *T) {
+   InnerTypeVisitor::Visit(T);
+ }
+ 
+-void JSONNodeDumper::Visit(QualType T) {
++void CToJSONNodeDumper::Visit(QualType T) {
+   dumpId(T.getAsOpaquePtr());
+   OB.attribute("kind", "QualType");
+   writeQualType("type", T);
+ }
+ 
+ #if LLVM_VERSION_MAJOR >= 19
+-void JSONNodeDumper::Visit(TypeLoc TL) {
++void CToJSONNodeDumper::Visit(TypeLoc TL) {
+   if (TL.isNull())
+     return;
+   OB.attribute("kind",
+@@ -141,7 +141,7 @@ void JSONNodeDumper::Visit(TypeLoc TL) {
+ }
+ #endif
+ 
+-void JSONNodeDumper::Visit(const Decl *D) {
++void CToJSONNodeDumper::Visit(const Decl *D) {
+   dumpId(D);
+ 
+   if (!D)
+@@ -164,7 +164,7 @@ void JSONNodeDumper::Visit(const Decl *D) {
+   InnerDeclVisitor::Visit(D);
+ }
+ 
+-void JSONNodeDumper::Visit(const comments::Comment *C,
++void CToJSONNodeDumper::Visit(const comments::Comment *C,
+                            const comments::FullComment *FC) {
+   if (!C)
+     return;
+@@ -202,7 +202,7 @@ static const char *templateArgKind(const TemplateArgument &TA) {
+   return nullptr;
+ }
+ 
+-void JSONNodeDumper::Visit(const TemplateArgument &TA, SourceRange R,
++void CToJSONNodeDumper::Visit(const TemplateArgument &TA, SourceRange R,
+                            const Decl *From, StringRef Label) {
+   OB.attribute("kind", "TemplateArgument");
+   if (const char *K = templateArgKind(TA))
+@@ -216,7 +216,7 @@ void JSONNodeDumper::Visit(const TemplateArgument &TA, SourceRange R,
+   InnerTemplateArgVisitor::Visit(TA);
+ }
+ 
+-void JSONNodeDumper::Visit(const CXXCtorInitializer *Init) {
++void CToJSONNodeDumper::Visit(const CXXCtorInitializer *Init) {
+   OB.attribute("kind", "CXXCtorInitializer");
+   if (Init->isAnyMemberInitializer())
+     writeBareDeclRefAsAttribute("anyInit", Init->getAnyMember());
+@@ -228,13 +228,13 @@ void JSONNodeDumper::Visit(const CXXCtorInitializer *Init) {
+     llvm_unreachable("Unknown initializer type");
+ }
+ 
+-void JSONNodeDumper::Visit(const OMPClause *C) {}
++void CToJSONNodeDumper::Visit(const OMPClause *C) {}
+ 
+ #if LLVM_VERSION_MAJOR >= 19
+-void JSONNodeDumper::Visit(const OpenACCClause *C) {}
++void CToJSONNodeDumper::Visit(const OpenACCClause *C) {}
+ #endif
+ 
+-void JSONNodeDumper::Visit(const BlockDecl::Capture &C) {
++void CToJSONNodeDumper::Visit(const BlockDecl::Capture &C) {
+   OB.attribute("kind", "Capture");
+   attributeOnlyIfTrue("byref", C.isByRef());
+   attributeOnlyIfTrue("nested", C.isNested());
+@@ -242,12 +242,12 @@ void JSONNodeDumper::Visit(const BlockDecl::Capture &C) {
+     writeBareDeclRefAsAttribute("var", C.getVariable());
+ }
+ 
+-void JSONNodeDumper::Visit(const GenericSelectionExpr::ConstAssociation &A) {
++void CToJSONNodeDumper::Visit(const GenericSelectionExpr::ConstAssociation &A) {
+   OB.attribute("associationKind", A.getTypeSourceInfo() ? "case" : "default");
+   attributeOnlyIfTrue("selected", A.isSelected());
+ }
+ 
+-void JSONNodeDumper::writeBareSourceLocation(SourceLocation Loc) {
++void CToJSONNodeDumper::writeBareSourceLocation(SourceLocation Loc) {
+   if (!SM)
+     return;
+   PresumedLoc Presumed = SM->getPresumedLoc(Loc);
+@@ -268,7 +268,7 @@ void JSONNodeDumper::writeBareSourceLocation(SourceLocation Loc) {
+   }
+ }
+ 
+-void JSONNodeDumper::writeSourceLocation(SourceLocation Loc) {
++void CToJSONNodeDumper::writeSourceLocation(SourceLocation Loc) {
+   if (!SM)
+     return;
+   // Always emit the expansion location flat. The previous spellingLoc /
+@@ -280,19 +280,19 @@ void JSONNodeDumper::writeSourceLocation(SourceLocation Loc) {
+   writeBareSourceLocation(SM->getExpansionLoc(Loc));
+ }
+ 
+-void JSONNodeDumper::writeSourceRange(SourceRange R) {
++void CToJSONNodeDumper::writeSourceRange(SourceRange R) {
+   OB.attributeObject("begin",
+                      [R, this] { writeSourceLocation(R.getBegin()); });
+   OB.attributeObject("end", [R, this] { writeSourceLocation(R.getEnd()); });
+ }
+ 
+-void JSONNodeDumper::dumpId(const void *Ptr) {
++void CToJSONNodeDumper::dumpId(const void *Ptr) {
+   if (Opts.PrintId) {
+     OB.attribute("id", createPointerRepresentation(Ptr));
+   }
+ }
+ 
+-std::string JSONNodeDumper::createPointerRepresentation(const void *Ptr) {
++std::string CToJSONNodeDumper::createPointerRepresentation(const void *Ptr) {
+   // Because JSON stores integer values as signed 64-bit integers, trying to
+   // represent them as such makes for very ugly pointer values in the resulting
+   // output. Instead, we convert the value to hex and treat it as a string.
+@@ -345,7 +345,7 @@ static std::string anonRecordName(const Decl *D,
+   return {};
+ }
+ 
+-void JSONNodeDumper::writeBareDeclRef(const Decl *D) {
++void CToJSONNodeDumper::writeBareDeclRef(const Decl *D) {
+   dumpId(D);
+   if (!D)
+     return;
+@@ -366,7 +366,7 @@ void JSONNodeDumper::writeBareDeclRef(const Decl *D) {
+   }
+ }
+ 
+-void JSONNodeDumper::writeCanonicalFunctionType(const FunctionDecl *FD) {
++void CToJSONNodeDumper::writeCanonicalFunctionType(const FunctionDecl *FD) {
+   writeQualType("canonicalType", FD->getType().getCanonicalType(),
+                 /*Desugar=*/false);
+ }
+@@ -427,7 +427,7 @@ static std::string qualifierComponent(const DeclContext *DC,
+   return S;
+ }
+ 
+-void JSONNodeDumper::writeTemplateArgs(ArrayRef<TemplateArgument> Args,
++void CToJSONNodeDumper::writeTemplateArgs(ArrayRef<TemplateArgument> Args,
+                                        StringRef Key) {
+   OB.attributeArrayN(Key, Args.size(), [&] {
+     for (const TemplateArgument &TA : Args)
+@@ -435,13 +435,13 @@ void JSONNodeDumper::writeTemplateArgs(ArrayRef<TemplateArgument> Args,
+   });
+ }
+ 
+-void JSONNodeDumper::writeQualifierPart(const DeclContext *DC) {
++void CToJSONNodeDumper::writeQualifierPart(const DeclContext *DC) {
+   OB.attribute("name", qualifierComponentName(DC, PrintPolicy));
+   if (const auto *Spec = dyn_cast<ClassTemplateSpecializationDecl>(DC))
+     writeTemplateArgs(Spec->getTemplateArgs().asArray());
+ }
+ 
+-void JSONNodeDumper::writeQualifier(const Decl *D, ScopeSpelling Spelling) {
++void CToJSONNodeDumper::writeQualifier(const Decl *D, ScopeSpelling Spelling) {
+   const DeclContext *Ctx = D->getDeclContext();
+   // A declaration written directly in a function body has no qualified name
+   // to speak of. printNestedNameSpecifier gives up here and so do we.
+@@ -517,7 +517,7 @@ specializationNamedBy(QualType QT) {
+       QT->getAsCXXRecordDecl());
+ }
+ 
+-JSONNodeDumper::TypeParts JSONNodeDumper::splitType(QualType QT,
++CToJSONNodeDumper::TypeParts CToJSONNodeDumper::splitType(QualType QT,
+                                                     bool Desugar) {
+   TypeParts P;
+   SplitQualType SQT = QT.split();
+@@ -532,7 +532,7 @@ JSONNodeDumper::TypeParts JSONNodeDumper::splitType(QualType QT,
+   return P;
+ }
+ 
+-void JSONNodeDumper::writeTypeParts(const TypeParts &P) {
++void CToJSONNodeDumper::writeTypeParts(const TypeParts &P) {
+   OB.attribute("qualType", P.Spelling);
+   if (!P.Desugared.empty())
+     OB.attribute("desugaredQualType", P.Desugared);
+@@ -545,7 +545,7 @@ void JSONNodeDumper::writeTypeParts(const TypeParts &P) {
+   }
+ }
+ 
+-void JSONNodeDumper::writeQualType(llvm::StringRef Key, QualType QT,
++void CToJSONNodeDumper::writeQualType(llvm::StringRef Key, QualType QT,
+                                    bool Desugar) {
+   TypeParts P = splitType(QT, Desugar);
+   if (!P.needsObject()) {
+@@ -555,12 +555,12 @@ void JSONNodeDumper::writeQualType(llvm::StringRef Key, QualType QT,
+   OB.attributeObject(Key, [&] { writeTypeParts(P); });
+ }
+ 
+-void JSONNodeDumper::writeBareDeclRefAsAttribute(llvm::StringRef Key,
++void CToJSONNodeDumper::writeBareDeclRefAsAttribute(llvm::StringRef Key,
+                                                  const Decl *D) {
+   OB.attributeObject(Key, [&] { writeBareDeclRef(D); });
+ }
+ 
+-void JSONNodeDumper::writeQualTypeValue(QualType QT, bool Desugar) {
++void CToJSONNodeDumper::writeQualTypeValue(QualType QT, bool Desugar) {
+   TypeParts P = splitType(QT, Desugar);
+   if (!P.needsObject()) {
+     OB.value(P.Spelling);
+@@ -569,11 +569,11 @@ void JSONNodeDumper::writeQualTypeValue(QualType QT, bool Desugar) {
+   OB.object([&] { writeTypeParts(P); });
+ }
+ 
+-void JSONNodeDumper::writeBareDeclRefValue(const Decl *D) {
++void CToJSONNodeDumper::writeBareDeclRefValue(const Decl *D) {
+   OB.object([&] { writeBareDeclRef(D); });
+ }
+ 
+-void JSONNodeDumper::writeCXXBaseSpecifierValue(const CXXBaseSpecifier &BS) {
++void CToJSONNodeDumper::writeCXXBaseSpecifierValue(const CXXBaseSpecifier &BS) {
+   OB.object([&] {
+     writeQualType("type", BS.getType());
+     OB.attribute("access", createAccessSpecifier(BS.getAccessSpecifier()));
+@@ -661,7 +661,7 @@ void writeDtorDefinitionData(clang::OutputBackend &OB,
+ 
+ } // namespace
+ 
+-void JSONNodeDumper::writeCXXRecordDefinitionData(llvm::StringRef Key,
++void CToJSONNodeDumper::writeCXXRecordDefinitionData(llvm::StringRef Key,
+                                                   const CXXRecordDecl *RD) {
+   OB.attributeObject(Key, [&] {
+     DD_FIELD1(isGenericLambda);
+@@ -702,7 +702,7 @@ void JSONNodeDumper::writeCXXRecordDefinitionData(llvm::StringRef Key,
+ 
+ 
+ 
+-std::string JSONNodeDumper::createAccessSpecifier(AccessSpecifier AS) {
++std::string CToJSONNodeDumper::createAccessSpecifier(AccessSpecifier AS) {
+   switch (AS) {
+   case AS_none: return "none";
+   case AS_private: return "private";
+@@ -713,11 +713,11 @@ std::string JSONNodeDumper::createAccessSpecifier(AccessSpecifier AS) {
+ }
+ 
+ 
+-void JSONNodeDumper::VisitTypedefType(const TypedefType *TT) {
++void CToJSONNodeDumper::VisitTypedefType(const TypedefType *TT) {
+   writeBareDeclRefAsAttribute("decl", TT->getDecl());
+ }
+ 
+-void JSONNodeDumper::VisitFunctionType(const FunctionType *T) {
++void CToJSONNodeDumper::VisitFunctionType(const FunctionType *T) {
+   FunctionType::ExtInfo E = T->getExtInfo();
+   attributeOnlyIfTrue("noreturn", E.getNoReturn());
+   attributeOnlyIfTrue("producesResult", E.getProducesResult());
+@@ -725,7 +725,7 @@ void JSONNodeDumper::VisitFunctionType(const FunctionType *T) {
+     OB.attribute("regParm", E.getRegParm());
+ }
+ 
+-void JSONNodeDumper::VisitFunctionProtoType(const FunctionProtoType *T) {
++void CToJSONNodeDumper::VisitFunctionProtoType(const FunctionProtoType *T) {
+   FunctionProtoType::ExtProtoInfo E = T->getExtProtoInfo();
+   attributeOnlyIfTrue("trailingReturn", E.HasTrailingReturn);
+   attributeOnlyIfTrue("const", T->isConst());
+@@ -777,7 +777,7 @@ void JSONNodeDumper::VisitFunctionProtoType(const FunctionProtoType *T) {
+   VisitFunctionType(T);
+ }
+ 
+-void JSONNodeDumper::VisitRValueReferenceType(const ReferenceType *RT) {
++void CToJSONNodeDumper::VisitRValueReferenceType(const ReferenceType *RT) {
+   attributeOnlyIfTrue("spelledAsLValue", RT->isSpelledAsLValue());
+ }
+ #if LLVM_VERSION_MAJOR >= 18
+@@ -786,7 +786,7 @@ void JSONNodeDumper::VisitRValueReferenceType(const ReferenceType *RT) {
+ #define ARRAY_SIZE_MODIFIER ArrayType
+ #endif
+ 
+-void JSONNodeDumper::VisitArrayType(const ArrayType *AT) {
++void CToJSONNodeDumper::VisitArrayType(const ArrayType *AT) {
+   switch (AT->getSizeModifier()) {
+   case ARRAY_SIZE_MODIFIER::Star:
+     OB.attribute("sizeModifier", "*");
+@@ -803,14 +803,14 @@ void JSONNodeDumper::VisitArrayType(const ArrayType *AT) {
+     OB.attribute("indexTypeQualifiers", Str);
+ }
+ 
+-void JSONNodeDumper::VisitConstantArrayType(const ConstantArrayType *CAT) {
++void CToJSONNodeDumper::VisitConstantArrayType(const ConstantArrayType *CAT) {
+   // FIXME: this should use ZExt instead of SExt, but JSON doesn't allow a
+   // narrowing conversion to int64_t so it cannot be expressed.
+   OB.attribute("size", CAT->getSize().getSExtValue());
+   VisitArrayType(CAT);
+ }
+ 
+-void JSONNodeDumper::VisitDependentSizedExtVectorType(
++void CToJSONNodeDumper::VisitDependentSizedExtVectorType(
+     const DependentSizedExtVectorType *VT) {
+   OB.attributeObject(
+       "attrLoc", [VT, this] { writeSourceLocation(VT->getAttributeLoc()); });
+@@ -822,7 +822,7 @@ void JSONNodeDumper::VisitDependentSizedExtVectorType(
+ #define VECTOR_KIND VectorType
+ #endif
+ 
+-void JSONNodeDumper::VisitVectorType(const VectorType *VT) {
++void CToJSONNodeDumper::VisitVectorType(const VectorType *VT) {
+   OB.attribute("numElements", VT->getNumElements());
+   switch (VT->getVectorKind()) {
+ #if LLVM_VERSION_MAJOR >= 18
+@@ -895,11 +895,11 @@ void JSONNodeDumper::VisitVectorType(const VectorType *VT) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitUnresolvedUsingType(const UnresolvedUsingType *UUT) {
++void CToJSONNodeDumper::VisitUnresolvedUsingType(const UnresolvedUsingType *UUT) {
+   writeBareDeclRefAsAttribute("decl", UUT->getDecl());
+ }
+ 
+-void JSONNodeDumper::VisitUnaryTransformType(const UnaryTransformType *UTT) {
++void CToJSONNodeDumper::VisitUnaryTransformType(const UnaryTransformType *UTT) {
+   switch (UTT->getUTTKind()) {
+ #if LLVM_VERSION_MAJOR >= 16
+   case UnaryTransformType::RemoveVolatile:
+@@ -954,11 +954,11 @@ void JSONNodeDumper::VisitUnaryTransformType(const UnaryTransformType *UTT) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitTagType(const TagType *TT) {
++void CToJSONNodeDumper::VisitTagType(const TagType *TT) {
+   writeBareDeclRefAsAttribute("decl", TT->getDecl());
+ }
+ 
+-void JSONNodeDumper::VisitTemplateTypeParmType(
++void CToJSONNodeDumper::VisitTemplateTypeParmType(
+     const TemplateTypeParmType *TTPT) {
+   OB.attribute("depth", TTPT->getDepth());
+   OB.attribute("index", TTPT->getIndex());
+@@ -966,7 +966,7 @@ void JSONNodeDumper::VisitTemplateTypeParmType(
+   writeBareDeclRefAsAttribute("decl", TTPT->getDecl());
+ }
+ 
+-void JSONNodeDumper::VisitAutoType(const AutoType *AT) {
++void CToJSONNodeDumper::VisitAutoType(const AutoType *AT) {
+   OB.attribute("undeduced", !AT->isDeduced());
+   switch (AT->getKeyword()) {
+   case AutoTypeKeyword::Auto:
+@@ -981,7 +981,7 @@ void JSONNodeDumper::VisitAutoType(const AutoType *AT) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitTemplateSpecializationType(
++void CToJSONNodeDumper::VisitTemplateSpecializationType(
+     const TemplateSpecializationType *TST) {
+   attributeOnlyIfTrue("isAlias", TST->isTypeAlias());
+ 
+@@ -991,16 +991,16 @@ void JSONNodeDumper::VisitTemplateSpecializationType(
+   OB.attribute("templateName", OS.str());
+ }
+ 
+-void JSONNodeDumper::VisitInjectedClassNameType(
++void CToJSONNodeDumper::VisitInjectedClassNameType(
+     const InjectedClassNameType *ICNT) {
+   writeBareDeclRefAsAttribute("decl", ICNT->getDecl());
+ }
+ 
+-void JSONNodeDumper::VisitObjCInterfaceType(const ObjCInterfaceType *OIT) {
++void CToJSONNodeDumper::VisitObjCInterfaceType(const ObjCInterfaceType *OIT) {
+   writeBareDeclRefAsAttribute("decl", OIT->getDecl());
+ }
+ 
+-void JSONNodeDumper::VisitPackExpansionType(const PackExpansionType *PET) {
++void CToJSONNodeDumper::VisitPackExpansionType(const PackExpansionType *PET) {
+ #if LLVM_VERSION_MAJOR >= 21
+   if (UnsignedOrNone N = PET->getNumExpansions())
+ #elif LLVM_VERSION_MAJOR >= 17
+@@ -1012,7 +1012,7 @@ void JSONNodeDumper::VisitPackExpansionType(const PackExpansionType *PET) {
+ }
+ 
+ #if LLVM_VERSION_MAJOR < 22
+-void JSONNodeDumper::VisitElaboratedType(const ElaboratedType *ET) {
++void CToJSONNodeDumper::VisitElaboratedType(const ElaboratedType *ET) {
+   if (const NestedNameSpecifier *NNS = ET->getQualifier()) {
+     std::string Str;
+     llvm::raw_string_ostream OS(Str);
+@@ -1024,31 +1024,31 @@ void JSONNodeDumper::VisitElaboratedType(const ElaboratedType *ET) {
+ }
+ #endif
+ 
+-void JSONNodeDumper::VisitMacroQualifiedType(const MacroQualifiedType *MQT) {
++void CToJSONNodeDumper::VisitMacroQualifiedType(const MacroQualifiedType *MQT) {
+   OB.attribute("macroName", MQT->getMacroIdentifier()->getName());
+ }
+ 
+-void JSONNodeDumper::VisitMemberPointerType(const MemberPointerType *MPT) {
++void CToJSONNodeDumper::VisitMemberPointerType(const MemberPointerType *MPT) {
+   attributeOnlyIfTrue("isData", MPT->isMemberDataPointer());
+   attributeOnlyIfTrue("isFunction", MPT->isMemberFunctionPointer());
+ }
+ 
+-void JSONNodeDumper::VisitNamedDecl(const NamedDecl *ND) {
++void CToJSONNodeDumper::VisitNamedDecl(const NamedDecl *ND) {
+   if (ND && ND->getDeclName())
+     OB.attribute("name", ND->getNameAsString());
+ }
+ 
+-void JSONNodeDumper::VisitTypedefDecl(const TypedefDecl *TD) {
++void CToJSONNodeDumper::VisitTypedefDecl(const TypedefDecl *TD) {
+   VisitNamedDecl(TD);
+   writeQualType("type", TD->getUnderlyingType());
+ }
+ 
+-void JSONNodeDumper::VisitTypeAliasDecl(const TypeAliasDecl *TAD) {
++void CToJSONNodeDumper::VisitTypeAliasDecl(const TypeAliasDecl *TAD) {
+   VisitNamedDecl(TAD);
+   writeQualType("type", TAD->getUnderlyingType());
+ }
+ 
+-void JSONNodeDumper::VisitNamespaceDecl(const NamespaceDecl *ND) {
++void CToJSONNodeDumper::VisitNamespaceDecl(const NamespaceDecl *ND) {
+   VisitNamedDecl(ND);
+   attributeOnlyIfTrue("isInline", ND->isInline());
+ #if LLVM_VERSION_MAJOR >= 19
+@@ -1062,18 +1062,18 @@ void JSONNodeDumper::VisitNamespaceDecl(const NamespaceDecl *ND) {
+ #endif
+ }
+ 
+-void JSONNodeDumper::VisitUsingDirectiveDecl(const UsingDirectiveDecl *UDD) {
++void CToJSONNodeDumper::VisitUsingDirectiveDecl(const UsingDirectiveDecl *UDD) {
+   writeBareDeclRefAsAttribute("nominatedNamespace",
+                               UDD->getNominatedNamespace());
+ }
+ 
+-void JSONNodeDumper::VisitNamespaceAliasDecl(const NamespaceAliasDecl *NAD) {
++void CToJSONNodeDumper::VisitNamespaceAliasDecl(const NamespaceAliasDecl *NAD) {
+   VisitNamedDecl(NAD);
+   writeBareDeclRefAsAttribute("aliasedNamespace",
+                               NAD->getAliasedNamespace());
+ }
+ 
+-void JSONNodeDumper::VisitUsingDecl(const UsingDecl *UD) {
++void CToJSONNodeDumper::VisitUsingDecl(const UsingDecl *UD) {
+   std::string Name;
+ #if LLVM_VERSION_MAJOR >= 22
+   if (NestedNameSpecifier NNS = UD->getQualifier()) {
+@@ -1090,7 +1090,7 @@ void JSONNodeDumper::VisitUsingDecl(const UsingDecl *UD) {
+   OB.attribute("name", Name);
+ }
+ 
+-void JSONNodeDumper::VisitUsingShadowDecl(const UsingShadowDecl *USD) {
++void CToJSONNodeDumper::VisitUsingShadowDecl(const UsingShadowDecl *USD) {
+   writeBareDeclRefAsAttribute("target", USD->getTargetDecl());
+ }
+ 
+@@ -1242,7 +1242,7 @@ private:
+ 
+ } // namespace
+ 
+-bool JSONNodeDumper::isGlobalMutated(const VarDecl *VD) {
++bool CToJSONNodeDumper::isGlobalMutated(const VarDecl *VD) {
+   if (!MutatedGlobalsComputed) {
+     MutatedGlobalsComputed = true;
+     ASTContext &Ctx = VD->getASTContext();
+@@ -1252,7 +1252,7 @@ bool JSONNodeDumper::isGlobalMutated(const VarDecl *VD) {
+   return MutatedGlobals.count(VD->getCanonicalDecl()) != 0;
+ }
+ 
+-void JSONNodeDumper::VisitVarDecl(const VarDecl *VD) {
++void CToJSONNodeDumper::VisitVarDecl(const VarDecl *VD) {
+   VisitNamedDecl(VD);
+   writeQualType("type", VD->getType());
+ 
+@@ -1312,7 +1312,7 @@ static const ASTRecordLayout *recordLayout(const RecordDecl *RD) {
+   return &RD->getASTContext().getASTRecordLayout(RD);
+ }
+ 
+-void JSONNodeDumper::VisitFieldDecl(const FieldDecl *FD) {
++void CToJSONNodeDumper::VisitFieldDecl(const FieldDecl *FD) {
+   VisitNamedDecl(FD);
+   writeQualType("type", FD->getType());
+   // Where the field lands, which the types of the fields before it do not
+@@ -1336,7 +1336,7 @@ void JSONNodeDumper::VisitFieldDecl(const FieldDecl *FD) {
+   attributeOnlyIfTrue("hasInClassInitializer", FD->hasInClassInitializer());
+ }
+ 
+-void JSONNodeDumper::VisitFunctionDecl(const FunctionDecl *FD) {
++void CToJSONNodeDumper::VisitFunctionDecl(const FunctionDecl *FD) {
+   VisitNamedDecl(FD);
+   writeQualType("type", FD->getType());
+   writeCanonicalFunctionType(FD);
+@@ -1387,7 +1387,7 @@ void JSONNodeDumper::VisitFunctionDecl(const FunctionDecl *FD) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitEnumDecl(const EnumDecl *ED) {
++void CToJSONNodeDumper::VisitEnumDecl(const EnumDecl *ED) {
+   VisitNamedDecl(ED);
+   if (ED->isFixed())
+     writeQualType("fixedUnderlyingType", ED->getIntegerType());
+@@ -1395,12 +1395,12 @@ void JSONNodeDumper::VisitEnumDecl(const EnumDecl *ED) {
+     OB.attribute("scopedEnumTag",
+                   ED->isScopedUsingClassTag() ? "class" : "struct");
+ }
+-void JSONNodeDumper::VisitEnumConstantDecl(const EnumConstantDecl *ECD) {
++void CToJSONNodeDumper::VisitEnumConstantDecl(const EnumConstantDecl *ECD) {
+   VisitNamedDecl(ECD);
+   writeQualType("type", ECD->getType());
+ }
+ 
+-void JSONNodeDumper::VisitRecordDecl(const RecordDecl *RD) {
++void CToJSONNodeDumper::VisitRecordDecl(const RecordDecl *RD) {
+   VisitNamedDecl(RD);
+   // VisitNamedDecl writes nothing for a record whose tag is anonymous. When a
+   // typedef names it, write that name here: it is the one the dump already uses
+@@ -1421,7 +1421,7 @@ void JSONNodeDumper::VisitRecordDecl(const RecordDecl *RD) {
+                  static_cast<int64_t>(L->getAlignment().getQuantity()));
+   }
+ }
+-void JSONNodeDumper::VisitCXXRecordDecl(const CXXRecordDecl *RD) {
++void CToJSONNodeDumper::VisitCXXRecordDecl(const CXXRecordDecl *RD) {
+   VisitRecordDecl(RD);
+ 
+   // All other information requires a complete definition.
+@@ -1437,7 +1437,7 @@ void JSONNodeDumper::VisitCXXRecordDecl(const CXXRecordDecl *RD) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitClassTemplateSpecializationDecl(
++void CToJSONNodeDumper::VisitClassTemplateSpecializationDecl(
+     const ClassTemplateSpecializationDecl *SD) {
+   // ConstDeclVisitor dispatches on the most derived kind, so the record
+   // fields have to be written from here rather than being inherited.
+@@ -1455,7 +1455,7 @@ void JSONNodeDumper::VisitClassTemplateSpecializationDecl(
+   writeTemplateArgs(SD->getTemplateArgs().asArray());
+ }
+ 
+-void JSONNodeDumper::VisitTemplateTypeParmDecl(const TemplateTypeParmDecl *D) {
++void CToJSONNodeDumper::VisitTemplateTypeParmDecl(const TemplateTypeParmDecl *D) {
+   VisitNamedDecl(D);
+   OB.attribute("depth", D->getDepth());
+   OB.attribute("index", D->getIndex());
+@@ -1474,7 +1474,7 @@ void JSONNodeDumper::VisitTemplateTypeParmDecl(const TemplateTypeParmDecl *D) {
+     });
+ }
+ 
+-void JSONNodeDumper::VisitNonTypeTemplateParmDecl(
++void CToJSONNodeDumper::VisitNonTypeTemplateParmDecl(
+     const NonTypeTemplateParmDecl *D) {
+   VisitNamedDecl(D);
+   writeQualType("type", D->getType());
+@@ -1495,7 +1495,7 @@ void JSONNodeDumper::VisitNonTypeTemplateParmDecl(
+     });
+ }
+ 
+-void JSONNodeDumper::VisitTemplateTemplateParmDecl(
++void CToJSONNodeDumper::VisitTemplateTemplateParmDecl(
+     const TemplateTemplateParmDecl *D) {
+   VisitNamedDecl(D);
+   OB.attribute("depth", D->getDepth());
+@@ -1520,7 +1520,7 @@ void JSONNodeDumper::VisitTemplateTemplateParmDecl(
+ #define LINKAGE_SPEC_LANGUAGE_IDS_CXX LinkageSpecDecl::lang_cxx
+ #endif
+ 
+-void JSONNodeDumper::VisitLinkageSpecDecl(const LinkageSpecDecl *LSD) {
++void CToJSONNodeDumper::VisitLinkageSpecDecl(const LinkageSpecDecl *LSD) {
+   StringRef Lang;
+   switch (LSD->getLanguage()) {
+   case LINKAGE_SPEC_LANGUAGE_IDS_C: Lang = "C"; break;
+@@ -1530,16 +1530,16 @@ void JSONNodeDumper::VisitLinkageSpecDecl(const LinkageSpecDecl *LSD) {
+   attributeOnlyIfTrue("hasBraces", LSD->hasBraces());
+ }
+ 
+-void JSONNodeDumper::VisitAccessSpecDecl(const AccessSpecDecl *ASD) {
++void CToJSONNodeDumper::VisitAccessSpecDecl(const AccessSpecDecl *ASD) {
+   OB.attribute("access", createAccessSpecifier(ASD->getAccess()));
+ }
+ 
+-void JSONNodeDumper::VisitFriendDecl(const FriendDecl *FD) {
++void CToJSONNodeDumper::VisitFriendDecl(const FriendDecl *FD) {
+   if (const TypeSourceInfo *T = FD->getFriendType())
+     writeQualType("type", T->getType());
+ }
+ 
+-void JSONNodeDumper::VisitObjCIvarDecl(const ObjCIvarDecl *D) {
++void CToJSONNodeDumper::VisitObjCIvarDecl(const ObjCIvarDecl *D) {
+   VisitNamedDecl(D);
+   writeQualType("type", D->getType());
+   attributeOnlyIfTrue("synthesized", D->getSynthesize());
+@@ -1552,14 +1552,14 @@ void JSONNodeDumper::VisitObjCIvarDecl(const ObjCIvarDecl *D) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitObjCMethodDecl(const ObjCMethodDecl *D) {
++void CToJSONNodeDumper::VisitObjCMethodDecl(const ObjCMethodDecl *D) {
+   VisitNamedDecl(D);
+   writeQualType("returnType", D->getReturnType());
+   OB.attribute("instance", D->isInstanceMethod());
+   attributeOnlyIfTrue("variadic", D->isVariadic());
+ }
+ 
+-void JSONNodeDumper::VisitObjCTypeParamDecl(const ObjCTypeParamDecl *D) {
++void CToJSONNodeDumper::VisitObjCTypeParamDecl(const ObjCTypeParamDecl *D) {
+   VisitNamedDecl(D);
+   writeQualType("type", D->getUnderlyingType());
+   attributeOnlyIfTrue("bounded", D->hasExplicitBound());
+@@ -1575,7 +1575,7 @@ void JSONNodeDumper::VisitObjCTypeParamDecl(const ObjCTypeParamDecl *D) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitObjCCategoryDecl(const ObjCCategoryDecl *D) {
++void CToJSONNodeDumper::VisitObjCCategoryDecl(const ObjCCategoryDecl *D) {
+   VisitNamedDecl(D);
+   writeBareDeclRefAsAttribute("interface", D->getClassInterface());
+   writeBareDeclRefAsAttribute("implementation", D->getImplementation());
+@@ -1588,13 +1588,13 @@ void JSONNodeDumper::VisitObjCCategoryDecl(const ObjCCategoryDecl *D) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitObjCCategoryImplDecl(const ObjCCategoryImplDecl *D) {
++void CToJSONNodeDumper::VisitObjCCategoryImplDecl(const ObjCCategoryImplDecl *D) {
+   VisitNamedDecl(D);
+   writeBareDeclRefAsAttribute("interface", D->getClassInterface());
+   writeBareDeclRefAsAttribute("categoryDecl", D->getCategoryDecl());
+ }
+ 
+-void JSONNodeDumper::VisitObjCProtocolDecl(const ObjCProtocolDecl *D) {
++void CToJSONNodeDumper::VisitObjCProtocolDecl(const ObjCProtocolDecl *D) {
+   VisitNamedDecl(D);
+ 
+   if (D->protocol_size()) {
+@@ -1605,7 +1605,7 @@ void JSONNodeDumper::VisitObjCProtocolDecl(const ObjCProtocolDecl *D) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitObjCInterfaceDecl(const ObjCInterfaceDecl *D) {
++void CToJSONNodeDumper::VisitObjCInterfaceDecl(const ObjCInterfaceDecl *D) {
+   VisitNamedDecl(D);
+   writeBareDeclRefAsAttribute("super", D->getSuperClass());
+   writeBareDeclRefAsAttribute("implementation", D->getImplementation());
+@@ -1621,26 +1621,26 @@ void JSONNodeDumper::VisitObjCInterfaceDecl(const ObjCInterfaceDecl *D) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitObjCImplementationDecl(
++void CToJSONNodeDumper::VisitObjCImplementationDecl(
+     const ObjCImplementationDecl *D) {
+   VisitNamedDecl(D);
+   writeBareDeclRefAsAttribute("super", D->getSuperClass());
+   writeBareDeclRefAsAttribute("interface", D->getClassInterface());
+ }
+ 
+-void JSONNodeDumper::VisitObjCCompatibleAliasDecl(
++void CToJSONNodeDumper::VisitObjCCompatibleAliasDecl(
+     const ObjCCompatibleAliasDecl *D) {
+   VisitNamedDecl(D);
+   writeBareDeclRefAsAttribute("interface", D->getClassInterface());
+ }
+ 
+-void JSONNodeDumper::VisitObjCPropertyDecl(const ObjCPropertyDecl *D) {
++void CToJSONNodeDumper::VisitObjCPropertyDecl(const ObjCPropertyDecl *D) {
+   VisitNamedDecl(D);
+   writeQualType("type", D->getType());
+   // We do not care about objective C code
+ }
+ 
+-void JSONNodeDumper::VisitObjCPropertyImplDecl(const ObjCPropertyImplDecl *D) {
++void CToJSONNodeDumper::VisitObjCPropertyImplDecl(const ObjCPropertyImplDecl *D) {
+   VisitNamedDecl(D->getPropertyDecl());
+   OB.attribute("implKind", D->getPropertyImplementation() ==
+                                     ObjCPropertyImplDecl::Synthesize
+@@ -1650,16 +1650,16 @@ void JSONNodeDumper::VisitObjCPropertyImplDecl(const ObjCPropertyImplDecl *D) {
+   writeBareDeclRefAsAttribute("ivarDecl", D->getPropertyIvarDecl());
+ }
+ 
+-void JSONNodeDumper::VisitBlockDecl(const BlockDecl *D) {
++void CToJSONNodeDumper::VisitBlockDecl(const BlockDecl *D) {
+   attributeOnlyIfTrue("variadic", D->isVariadic());
+   attributeOnlyIfTrue("capturesThis", D->capturesCXXThis());
+ }
+ 
+-void JSONNodeDumper::VisitObjCEncodeExpr(const ObjCEncodeExpr *OEE) {
++void CToJSONNodeDumper::VisitObjCEncodeExpr(const ObjCEncodeExpr *OEE) {
+   writeQualType("encodedType", OEE->getEncodedType());
+ }
+ 
+-void JSONNodeDumper::VisitObjCMessageExpr(const ObjCMessageExpr *OME) {
++void CToJSONNodeDumper::VisitObjCMessageExpr(const ObjCMessageExpr *OME) {
+   std::string Str;
+   llvm::raw_string_ostream OS(Str);
+ 
+@@ -1668,7 +1668,7 @@ void JSONNodeDumper::VisitObjCMessageExpr(const ObjCMessageExpr *OME) {
+   // We do not care about objective C
+ }
+ 
+-void JSONNodeDumper::VisitObjCBoxedExpr(const ObjCBoxedExpr *OBE) {
++void CToJSONNodeDumper::VisitObjCBoxedExpr(const ObjCBoxedExpr *OBE) {
+   if (const ObjCMethodDecl *MD = OBE->getBoxingMethod()) {
+     std::string Str;
+     llvm::raw_string_ostream OS(Str);
+@@ -1678,7 +1678,7 @@ void JSONNodeDumper::VisitObjCBoxedExpr(const ObjCBoxedExpr *OBE) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitObjCSelectorExpr(const ObjCSelectorExpr *OSE) {
++void CToJSONNodeDumper::VisitObjCSelectorExpr(const ObjCSelectorExpr *OSE) {
+   std::string Str;
+   llvm::raw_string_ostream OS(Str);
+ 
+@@ -1686,11 +1686,11 @@ void JSONNodeDumper::VisitObjCSelectorExpr(const ObjCSelectorExpr *OSE) {
+   OB.attribute("selector", OS.str());
+ }
+ 
+-void JSONNodeDumper::VisitObjCProtocolExpr(const ObjCProtocolExpr *OPE) {
++void CToJSONNodeDumper::VisitObjCProtocolExpr(const ObjCProtocolExpr *OPE) {
+   writeBareDeclRefAsAttribute("protocol", OPE->getProtocol());
+ }
+ 
+-void JSONNodeDumper::VisitObjCPropertyRefExpr(const ObjCPropertyRefExpr *OPRE) {
++void CToJSONNodeDumper::VisitObjCPropertyRefExpr(const ObjCPropertyRefExpr *OPRE) {
+   if (OPRE->isImplicitProperty()) {
+     OB.attribute("propertyKind", "implicit");
+     if (const ObjCMethodDecl *MD = OPRE->getImplicitPropertyGetter())
+@@ -1707,7 +1707,7 @@ void JSONNodeDumper::VisitObjCPropertyRefExpr(const ObjCPropertyRefExpr *OPRE) {
+   attributeOnlyIfTrue("isMessagingSetter", OPRE->isMessagingSetter());
+ }
+ 
+-void JSONNodeDumper::VisitObjCSubscriptRefExpr(
++void CToJSONNodeDumper::VisitObjCSubscriptRefExpr(
+     const ObjCSubscriptRefExpr *OSRE) {
+   OB.attribute("subscriptKind",
+                 OSRE->isArraySubscriptRefExpr() ? "array" : "dictionary");
+@@ -1718,31 +1718,31 @@ void JSONNodeDumper::VisitObjCSubscriptRefExpr(
+     writeBareDeclRefAsAttribute("setter", MD);
+ }
+ 
+-void JSONNodeDumper::VisitObjCIvarRefExpr(const ObjCIvarRefExpr *OIRE) {
++void CToJSONNodeDumper::VisitObjCIvarRefExpr(const ObjCIvarRefExpr *OIRE) {
+   writeBareDeclRefAsAttribute("decl", OIRE->getDecl());
+   attributeOnlyIfTrue("isFreeIvar", OIRE->isFreeIvar());
+ }
+ 
+-void JSONNodeDumper::VisitObjCBoolLiteralExpr(const ObjCBoolLiteralExpr *OBLE) {
++void CToJSONNodeDumper::VisitObjCBoolLiteralExpr(const ObjCBoolLiteralExpr *OBLE) {
+   OB.attribute("value", OBLE->getValue() ? "__objc_yes" : "__objc_no");
+ }
+ 
+-void JSONNodeDumper::VisitDeclRefExpr(const DeclRefExpr *DRE) {
++void CToJSONNodeDumper::VisitDeclRefExpr(const DeclRefExpr *DRE) {
+   writeBareDeclRefAsAttribute("referencedDecl", DRE->getDecl());
+   if (DRE->getDecl() != DRE->getFoundDecl())
+     writeBareDeclRefAsAttribute("foundReferencedDecl",
+                                 DRE->getFoundDecl());
+ }
+ 
+-void JSONNodeDumper::VisitPredefinedExpr(const PredefinedExpr *PE) {
++void CToJSONNodeDumper::VisitPredefinedExpr(const PredefinedExpr *PE) {
+   OB.attribute("name", PredefinedExpr::getIdentKindName(PE->getIdentKind()));
+ }
+ 
+-void JSONNodeDumper::VisitUnaryOperator(const UnaryOperator *UO) {
++void CToJSONNodeDumper::VisitUnaryOperator(const UnaryOperator *UO) {
+   OB.attribute("opcode", UnaryOperator::getOpcodeStr(UO->getOpcode()));
+ }
+ 
+-void JSONNodeDumper::VisitBinaryOperator(const BinaryOperator *BO) {
++void CToJSONNodeDumper::VisitBinaryOperator(const BinaryOperator *BO) {
+   // Pilot port: emits via the abstract OutputBackend (OB) inherited from
+   // OutputStreamer rather than the JSON-specific JOS. Behavior is identical
+   // for the JSON backend because JsonBackend forwards every method to the
+@@ -1750,14 +1750,14 @@ void JSONNodeDumper::VisitBinaryOperator(const BinaryOperator *BO) {
+   OB.attribute("opcode", BinaryOperator::getOpcodeStr(BO->getOpcode()));
+ }
+ 
+-void JSONNodeDumper::VisitCompoundAssignOperator(
++void CToJSONNodeDumper::VisitCompoundAssignOperator(
+     const CompoundAssignOperator *CAO) {
+   VisitBinaryOperator(CAO);
+   writeQualType("computeLHSType", CAO->getComputationLHSType());
+   writeQualType("computeResultType", CAO->getComputationResultType());
+ }
+ 
+-void JSONNodeDumper::VisitMemberExpr(const MemberExpr *ME) {
++void CToJSONNodeDumper::VisitMemberExpr(const MemberExpr *ME) {
+   ValueDecl *VD = ME->getMemberDecl();
+   OB.attribute("name", VD && VD->getDeclName() ? VD->getNameAsString() : "");
+   // The method a member call resolved to, in the shape a DeclRefExpr uses for
+@@ -1785,7 +1785,7 @@ void JSONNodeDumper::VisitMemberExpr(const MemberExpr *ME) {
+ #define CXX_NEW_INITIALIZATION_STYLE_PARENS CXXNewExpr::CallInit
+ #define CXX_NEW_INITIALIZATION_STYLE_BRACES CXXNewExpr::ListInit
+ #endif
+-void JSONNodeDumper::VisitCXXNewExpr(const CXXNewExpr *NE) {
++void CToJSONNodeDumper::VisitCXXNewExpr(const CXXNewExpr *NE) {
+   attributeOnlyIfTrue("isGlobal", NE->isGlobalNew());
+   attributeOnlyIfTrue("isArray", NE->isArray());
+   attributeOnlyIfTrue("isPlacement", NE->getNumPlacementArgs() != 0);
+@@ -1799,7 +1799,7 @@ void JSONNodeDumper::VisitCXXNewExpr(const CXXNewExpr *NE) {
+   if (const FunctionDecl *FD = NE->getOperatorDelete())
+     writeBareDeclRefAsAttribute("operatorDeleteDecl", FD);
+ }
+-void JSONNodeDumper::VisitCXXDeleteExpr(const CXXDeleteExpr *DE) {
++void CToJSONNodeDumper::VisitCXXDeleteExpr(const CXXDeleteExpr *DE) {
+   attributeOnlyIfTrue("isGlobal", DE->isGlobalDelete());
+   attributeOnlyIfTrue("isArray", DE->isArrayForm());
+   attributeOnlyIfTrue("isArrayAsWritten", DE->isArrayFormAsWritten());
+@@ -1807,11 +1807,11 @@ void JSONNodeDumper::VisitCXXDeleteExpr(const CXXDeleteExpr *DE) {
+     writeBareDeclRefAsAttribute("operatorDeleteDecl", FD);
+ }
+ 
+-void JSONNodeDumper::VisitCXXThisExpr(const CXXThisExpr *TE) {
++void CToJSONNodeDumper::VisitCXXThisExpr(const CXXThisExpr *TE) {
+   attributeOnlyIfTrue("implicit", TE->isImplicit());
+ }
+ 
+-void JSONNodeDumper::VisitCastExpr(const CastExpr *CE) {
++void CToJSONNodeDumper::VisitCastExpr(const CastExpr *CE) {
+   // Clang's own classification of the conversion, spelled exactly as
+   // upstream's JSON AST dumper spells it ("IntegralCast", "LValueToRValue",
+   // "BitCast", ...). Consumers would otherwise have to re-derive it by
+@@ -1842,16 +1842,16 @@ void JSONNodeDumper::VisitCastExpr(const CastExpr *CE) {
+     writeBareDeclRefAsAttribute("conversionFunc", ND);
+ }
+ 
+-void JSONNodeDumper::VisitImplicitCastExpr(const ImplicitCastExpr *ICE) {
++void CToJSONNodeDumper::VisitImplicitCastExpr(const ImplicitCastExpr *ICE) {
+   VisitCastExpr(ICE);
+   attributeOnlyIfTrue("isPartOfExplicitCast", ICE->isPartOfExplicitCast());
+ }
+ 
+-void JSONNodeDumper::VisitCallExpr(const CallExpr *CE) {
++void CToJSONNodeDumper::VisitCallExpr(const CallExpr *CE) {
+   attributeOnlyIfTrue("adl", CE->usesADL());
+ }
+ 
+-void JSONNodeDumper::VisitUnaryExprOrTypeTraitExpr(
++void CToJSONNodeDumper::VisitUnaryExprOrTypeTraitExpr(
+     const UnaryExprOrTypeTraitExpr *TTE) {
+   switch (TTE->getKind()) {
+ #if LLVM_VERSION_MAJOR >= 18
+@@ -1876,11 +1876,11 @@ void JSONNodeDumper::VisitUnaryExprOrTypeTraitExpr(
+     writeQualType("argType", TTE->getArgumentType());
+ }
+ 
+-void JSONNodeDumper::VisitSizeOfPackExpr(const SizeOfPackExpr *SOPE) {
++void CToJSONNodeDumper::VisitSizeOfPackExpr(const SizeOfPackExpr *SOPE) {
+   VisitNamedDecl(SOPE->getPack());
+ }
+ 
+-void JSONNodeDumper::VisitUnresolvedLookupExpr(
++void CToJSONNodeDumper::VisitUnresolvedLookupExpr(
+     const UnresolvedLookupExpr *ULE) {
+   OB.attribute("name", ULE->getName().getAsString());
+ 
+@@ -1890,19 +1890,19 @@ void JSONNodeDumper::VisitUnresolvedLookupExpr(
+   });
+ }
+ 
+-void JSONNodeDumper::VisitAddrLabelExpr(const AddrLabelExpr *ALE) {
++void CToJSONNodeDumper::VisitAddrLabelExpr(const AddrLabelExpr *ALE) {
+   OB.attribute("name", ALE->getLabel()->getName());
+   OB.attribute("labelDeclId", createPointerRepresentation(ALE->getLabel()));
+ }
+ 
+-void JSONNodeDumper::VisitCXXTypeidExpr(const CXXTypeidExpr *CTE) {
++void CToJSONNodeDumper::VisitCXXTypeidExpr(const CXXTypeidExpr *CTE) {
+   if (CTE->isTypeOperand()) {
+     QualType Unadjusted = CTE->getTypeOperandSourceInfo()->getType();
+     writeQualType("typeArg", Unadjusted);
+   }
+ }
+ 
+-void JSONNodeDumper::VisitConstantExpr(const ConstantExpr *CE) {
++void CToJSONNodeDumper::VisitConstantExpr(const ConstantExpr *CE) {
+   if (CE->getResultAPValueKind() != APValue::None) {
+     std::string Str;
+     llvm::raw_string_ostream OS(Str);
+@@ -1911,17 +1911,17 @@ void JSONNodeDumper::VisitConstantExpr(const ConstantExpr *CE) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitInitListExpr(const InitListExpr *ILE) {
++void CToJSONNodeDumper::VisitInitListExpr(const InitListExpr *ILE) {
+   if (const FieldDecl *FD = ILE->getInitializedFieldInUnion())
+     writeBareDeclRefAsAttribute("field", FD);
+ }
+ 
+-void JSONNodeDumper::VisitGenericSelectionExpr(
++void CToJSONNodeDumper::VisitGenericSelectionExpr(
+     const GenericSelectionExpr *GSE) {
+   attributeOnlyIfTrue("resultDependent", GSE->isResultDependent());
+ }
+ 
+-void JSONNodeDumper::VisitCXXUnresolvedConstructExpr(
++void CToJSONNodeDumper::VisitCXXUnresolvedConstructExpr(
+     const CXXUnresolvedConstructExpr *UCE) {
+   if (UCE->getType() != UCE->getTypeAsWritten())
+     writeQualType("typeAsWritten", UCE->getTypeAsWritten());
+@@ -1939,7 +1939,7 @@ void JSONNodeDumper::VisitCXXUnresolvedConstructExpr(
+ #define CXX_CONSTRUCTION_KIND_DELEGATING CXXConstructExpr::CK_Delegating
+ #endif
+ 
+-void JSONNodeDumper::VisitCXXConstructExpr(const CXXConstructExpr *CE) {
++void CToJSONNodeDumper::VisitCXXConstructExpr(const CXXConstructExpr *CE) {
+   CXXConstructorDecl *Ctor = CE->getConstructor();
+   writeQualType("ctorType", Ctor->getType());
+   attributeOnlyIfTrue("elidable", CE->isElidable());
+@@ -1964,7 +1964,7 @@ void JSONNodeDumper::VisitCXXConstructExpr(const CXXConstructExpr *CE) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitExprWithCleanups(const ExprWithCleanups *EWC) {
++void CToJSONNodeDumper::VisitExprWithCleanups(const ExprWithCleanups *EWC) {
+     attributeOnlyIfTrue("cleanupsHaveSideEffects",
+                         EWC->cleanupsHaveSideEffects());
+     if (EWC->getNumObjects()) {
+@@ -1984,7 +1984,7 @@ void JSONNodeDumper::VisitExprWithCleanups(const ExprWithCleanups *EWC) {
+     }
+ }
+ 
+-void JSONNodeDumper::VisitCXXBindTemporaryExpr(
++void CToJSONNodeDumper::VisitCXXBindTemporaryExpr(
+     const CXXBindTemporaryExpr *BTE) {
+   const CXXTemporary *Temp = BTE->getTemporary();
+   OB.attribute("temp", createPointerRepresentation(Temp));
+@@ -1992,7 +1992,7 @@ void JSONNodeDumper::VisitCXXBindTemporaryExpr(
+     writeBareDeclRefAsAttribute("dtor", Dtor);
+ }
+ 
+-void JSONNodeDumper::VisitMaterializeTemporaryExpr(
++void CToJSONNodeDumper::VisitMaterializeTemporaryExpr(
+     const MaterializeTemporaryExpr *MTE) {
+   if (const ValueDecl *VD = MTE->getExtendingDecl())
+     writeBareDeclRefAsAttribute("extendingDecl", VD);
+@@ -2018,7 +2018,7 @@ void JSONNodeDumper::VisitMaterializeTemporaryExpr(
+   attributeOnlyIfTrue("boundToLValueRef", MTE->isBoundToLvalueReference());
+ }
+ 
+-void JSONNodeDumper::VisitCXXDependentScopeMemberExpr(
++void CToJSONNodeDumper::VisitCXXDependentScopeMemberExpr(
+     const CXXDependentScopeMemberExpr *DSME) {
+   OB.attribute("member", DSME->getMember().getAsString());
+   attributeOnlyIfTrue("hasTemplateKeyword", DSME->hasTemplateKeyword());
+@@ -2035,7 +2035,7 @@ void JSONNodeDumper::VisitCXXDependentScopeMemberExpr(
+   }
+ }
+ 
+-void JSONNodeDumper::VisitDependentScopeDeclRefExpr(
++void CToJSONNodeDumper::VisitDependentScopeDeclRefExpr(
+     const DependentScopeDeclRefExpr *DSDRE) {
+   OB.attribute("name", DSDRE->getDeclName().getAsString());
+ 
+@@ -2069,64 +2069,64 @@ void JSONNodeDumper::VisitDependentScopeDeclRefExpr(
+   }
+ }
+ 
+-void JSONNodeDumper::VisitIntegerLiteral(const IntegerLiteral *IL) {
++void CToJSONNodeDumper::VisitIntegerLiteral(const IntegerLiteral *IL) {
+    llvm::SmallString<16> Buffer;
+    IL->getValue().toString(Buffer,
+                            /*Radix=*/10, IL->getType()->isSignedIntegerType());
+    OB.attribute("value", Buffer);
+ }
+-void JSONNodeDumper::VisitCharacterLiteral(const CharacterLiteral *CL) {
++void CToJSONNodeDumper::VisitCharacterLiteral(const CharacterLiteral *CL) {
+   // FIXME: This should probably print the character literal as a string,
+   // rather than as a numerical value. It would be nice if the behavior matched
+   // what we do to print a string literal; right now, it is impossible to tell
+   // the difference between 'a' and L'a' in C from the JSON output.
+   OB.attribute("value", CL->getValue());
+ }
+-void JSONNodeDumper::VisitFixedPointLiteral(const FixedPointLiteral *FPL) {
++void CToJSONNodeDumper::VisitFixedPointLiteral(const FixedPointLiteral *FPL) {
+   OB.attribute("value", FPL->getValueAsString(/*Radix=*/10));
+ }
+-void JSONNodeDumper::VisitFloatingLiteral(const FloatingLiteral *FL) {
++void CToJSONNodeDumper::VisitFloatingLiteral(const FloatingLiteral *FL) {
+   OB.attribute("value", FL->getValueAsApproximateDouble());
+ }
+-void JSONNodeDumper::VisitStringLiteral(const StringLiteral *SL) {
++void CToJSONNodeDumper::VisitStringLiteral(const StringLiteral *SL) {
+   std::string Buffer;
+   llvm::raw_string_ostream SS(Buffer);
+   SL->outputString(SS);
+   OB.attribute("value", SS.str());
+ }
+-void JSONNodeDumper::VisitCXXBoolLiteralExpr(const CXXBoolLiteralExpr *BLE) {
++void CToJSONNodeDumper::VisitCXXBoolLiteralExpr(const CXXBoolLiteralExpr *BLE) {
+   OB.attribute("value", BLE->getValue());
+ }
+ 
+-void JSONNodeDumper::VisitIfStmt(const IfStmt *IS) {
++void CToJSONNodeDumper::VisitIfStmt(const IfStmt *IS) {
+   attributeOnlyIfTrue("hasInit", IS->hasInitStorage());
+   attributeOnlyIfTrue("hasVar", IS->hasVarStorage());
+   attributeOnlyIfTrue("hasElse", IS->hasElseStorage());
+   attributeOnlyIfTrue("isConstexpr", IS->isConstexpr());
+ }
+ 
+-void JSONNodeDumper::VisitSwitchStmt(const SwitchStmt *SS) {
++void CToJSONNodeDumper::VisitSwitchStmt(const SwitchStmt *SS) {
+   attributeOnlyIfTrue("hasInit", SS->hasInitStorage());
+   attributeOnlyIfTrue("hasVar", SS->hasVarStorage());
+ }
+-void JSONNodeDumper::VisitCaseStmt(const CaseStmt *CS) {
++void CToJSONNodeDumper::VisitCaseStmt(const CaseStmt *CS) {
+   attributeOnlyIfTrue("isGNURange", CS->caseStmtIsGNURange());
+ }
+ 
+-void JSONNodeDumper::VisitLabelStmt(const LabelStmt *LS) {
++void CToJSONNodeDumper::VisitLabelStmt(const LabelStmt *LS) {
+   OB.attribute("name", LS->getName());
+   OB.attribute("declId", createPointerRepresentation(LS->getDecl()));
+ }
+-void JSONNodeDumper::VisitGotoStmt(const GotoStmt *GS) {
++void CToJSONNodeDumper::VisitGotoStmt(const GotoStmt *GS) {
+   OB.attribute("targetLabelDeclId",
+                 createPointerRepresentation(GS->getLabel()));
+ }
+ 
+-void JSONNodeDumper::VisitWhileStmt(const WhileStmt *WS) {
++void CToJSONNodeDumper::VisitWhileStmt(const WhileStmt *WS) {
+   attributeOnlyIfTrue("hasVar", WS->hasVarStorage());
+ }
+ 
+-void JSONNodeDumper::VisitGCCAsmStmt(const GCCAsmStmt *AS) {
++void CToJSONNodeDumper::VisitGCCAsmStmt(const GCCAsmStmt *AS) {
+   attributeOnlyIfTrue("isVolatile", AS->isVolatile());
+   attributeOnlyIfTrue("isSimple", AS->isSimple());
+ 
+@@ -2159,36 +2159,36 @@ void JSONNodeDumper::VisitGCCAsmStmt(const GCCAsmStmt *AS) {
+   }
+ }
+ 
+-void JSONNodeDumper::VisitObjCAtCatchStmt(const ObjCAtCatchStmt* OACS) {
++void CToJSONNodeDumper::VisitObjCAtCatchStmt(const ObjCAtCatchStmt* OACS) {
+   // FIXME: it would be nice for the ASTNodeTraverser would handle the catch
+   // parameter the same way for C++ and ObjC rather. In this case, C++ gets a
+   // null child node and ObjC gets no child node.
+   attributeOnlyIfTrue("isCatchAll", OACS->getCatchParamDecl() == nullptr);
+ }
+ 
+-void JSONNodeDumper::VisitNullTemplateArgument(const TemplateArgument &TA) {
++void CToJSONNodeDumper::VisitNullTemplateArgument(const TemplateArgument &TA) {
+   OB.attribute("isNull", true);
+ }
+-void JSONNodeDumper::VisitTypeTemplateArgument(const TemplateArgument &TA) {
++void CToJSONNodeDumper::VisitTypeTemplateArgument(const TemplateArgument &TA) {
+   writeQualType("type", TA.getAsType());
+ }
+-void JSONNodeDumper::VisitDeclarationTemplateArgument(
++void CToJSONNodeDumper::VisitDeclarationTemplateArgument(
+     const TemplateArgument &TA) {
+   writeBareDeclRefAsAttribute("decl", TA.getAsDecl());
+ }
+-void JSONNodeDumper::VisitNullPtrTemplateArgument(const TemplateArgument &TA) {
++void CToJSONNodeDumper::VisitNullPtrTemplateArgument(const TemplateArgument &TA) {
+   OB.attribute("isNullptr", true);
+ }
+-void JSONNodeDumper::VisitIntegralTemplateArgument(const TemplateArgument &TA) {
++void CToJSONNodeDumper::VisitIntegralTemplateArgument(const TemplateArgument &TA) {
+   OB.attribute("value", TA.getAsIntegral().getSExtValue());
+ }
+-void JSONNodeDumper::VisitTemplateTemplateArgument(const TemplateArgument &TA) {
++void CToJSONNodeDumper::VisitTemplateTemplateArgument(const TemplateArgument &TA) {
+   std::string Name;
+   llvm::raw_string_ostream SOS(Name);
+   TA.getAsTemplate().print(SOS, PrintPolicy);
+   OB.attribute("name", Name);
+ }
+-void JSONNodeDumper::VisitTemplateExpansionTemplateArgument(
++void CToJSONNodeDumper::VisitTemplateExpansionTemplateArgument(
+     const TemplateArgument &TA) {
+   std::string Name;
+   llvm::raw_string_ostream SOS(Name);
+@@ -2196,13 +2196,13 @@ void JSONNodeDumper::VisitTemplateExpansionTemplateArgument(
+   OB.attribute("name", Name);
+   OB.attribute("isExpansion", true);
+ }
+-void JSONNodeDumper::VisitExpressionTemplateArgument(
++void CToJSONNodeDumper::VisitExpressionTemplateArgument(
+     const TemplateArgument &TA) {
+   OB.attribute("isExpr", true);
+   if (const Expr *E = TA.getAsExpr())
+     OB.attributeObject("inner", [E, this] { Visit(E); });
+ }
+-void JSONNodeDumper::VisitPackTemplateArgument(const TemplateArgument &TA) {
++void CToJSONNodeDumper::VisitPackTemplateArgument(const TemplateArgument &TA) {
+   OB.attribute("isPack", true);
+   OB.attributeArrayN("inner", TA.pack_size(), [&TA, this] {
+     for (const TemplateArgument &Elt : TA.pack_elements())
+@@ -2210,7 +2210,7 @@ void JSONNodeDumper::VisitPackTemplateArgument(const TemplateArgument &TA) {
+   });
+ }
+ 
+-StringRef JSONNodeDumper::getCommentCommandName(unsigned CommandID) const {
++StringRef CToJSONNodeDumper::getCommentCommandName(unsigned CommandID) const {
+   if (Traits)
+     return Traits->getCommandInfo(CommandID)->Name;
+   if (const comments::CommandInfo *Info =
+@@ -2219,17 +2219,17 @@ StringRef JSONNodeDumper::getCommentCommandName(unsigned CommandID) const {
+   return "<invalid>";
+ }
+ 
+-void JSONNodeDumper::visitTextComment(const comments::TextComment *C,
++void CToJSONNodeDumper::visitTextComment(const comments::TextComment *C,
+                                       const comments::FullComment *) {
+   // do not emit code for comments
+ }
+ 
+-void JSONNodeDumper::visitInlineCommandComment(
++void CToJSONNodeDumper::visitInlineCommandComment(
+     const comments::InlineCommandComment *C, const comments::FullComment *) {
+   // do not emit code for comments
+ }
+ 
+-void JSONNodeDumper::visitHTMLStartTagComment(
++void CToJSONNodeDumper::visitHTMLStartTagComment(
+     const comments::HTMLStartTagComment *C, const comments::FullComment *) {
+   OB.attribute("name", C->getTagName());
+   attributeOnlyIfTrue("selfClosing", C->isSelfClosing());
+@@ -2247,12 +2247,12 @@ void JSONNodeDumper::visitHTMLStartTagComment(
+   }
+ }
+ 
+-void JSONNodeDumper::visitHTMLEndTagComment(
++void CToJSONNodeDumper::visitHTMLEndTagComment(
+     const comments::HTMLEndTagComment *C, const comments::FullComment *) {
+   OB.attribute("name", C->getTagName());
+ }
+ 
+-void JSONNodeDumper::visitBlockCommandComment(
++void CToJSONNodeDumper::visitBlockCommandComment(
+     const comments::BlockCommandComment *C, const comments::FullComment *) {
+   OB.attribute("name", getCommentCommandName(C->getCommandID()));
+ 
+@@ -2268,7 +2268,7 @@ void JSONNodeDumper::visitBlockCommandComment(
+ #else
+ #define PARAM_COMMAND_PASS_DIRECTION comments::ParamCommandComment
+ #endif
+-void JSONNodeDumper::visitParamCommandComment(
++void CToJSONNodeDumper::visitParamCommandComment(
+     const comments::ParamCommandComment *C, const comments::FullComment *FC) {
+   switch (C->getDirection()) {
+   case PARAM_COMMAND_PASS_DIRECTION::In:
+@@ -2291,7 +2291,7 @@ void JSONNodeDumper::visitParamCommandComment(
+     OB.attribute("paramIdx", C->getParamIndex());
+ }
+ 
+-void JSONNodeDumper::visitTParamCommandComment(
++void CToJSONNodeDumper::visitTParamCommandComment(
+     const comments::TParamCommandComment *C, const comments::FullComment *FC) {
+   if (C->hasParamName())
+     OB.attribute("param", C->isPositionValid() ? C->getParamName(FC)
+@@ -2306,25 +2306,25 @@ void JSONNodeDumper::visitTParamCommandComment(
+   }
+ }
+ 
+-void JSONNodeDumper::visitVerbatimBlockComment(
++void CToJSONNodeDumper::visitVerbatimBlockComment(
+     const comments::VerbatimBlockComment *C, const comments::FullComment *) {
+   OB.attribute("name", getCommentCommandName(C->getCommandID()));
+   OB.attribute("closeName", C->getCloseName());
+ }
+ 
+-void JSONNodeDumper::visitVerbatimBlockLineComment(
++void CToJSONNodeDumper::visitVerbatimBlockLineComment(
+     const comments::VerbatimBlockLineComment *C,
+     const comments::FullComment *) {
+   OB.attribute("text", C->getText());
+ }
+ 
+-void JSONNodeDumper::visitVerbatimLineComment(
++void CToJSONNodeDumper::visitVerbatimLineComment(
+     const comments::VerbatimLineComment *C, const comments::FullComment *) {
+   OB.attribute("text", C->getText());
+ }
+ 
+ //===----------------------------------------------------------------------===//
+-// JSONDumper: whole-program emission, and the TU-tail launch-param hook.
++// CToJSONDumper: whole-program emission, and the TU-tail launch-param hook.
+ //
+ // One invocation may be given several sources. They are dumped as a single
+ // TranslationUnitDecl node whose inner[] is every unit's top-level decls
+@@ -2339,7 +2339,7 @@ void JSONNodeDumper::visitVerbatimLineComment(
+ // (default-ctor + field stores, escape, default-1 axes).
+ //===----------------------------------------------------------------------===//
+ 
+-void JSONDumper::dumpProgram(OutputBackend &OB, ArrayRef<ASTContext *> Units,
++void CToJSONDumper::dumpProgram(OutputBackend &OB, ArrayRef<ASTContext *> Units,
+                              const SerializationOptions &Opts) {
+   assert(!Units.empty() && "dumpProgram needs at least one translation unit");
+ 
+@@ -2352,23 +2352,23 @@ void JSONDumper::dumpProgram(OutputBackend &OB, ArrayRef<ASTContext *> Units,
+   // context -- through the next unit's SourceManager. Separate dumpers each
+   // keep their own; they share one stream, so the children still land in the
+   // same inner[] array.
+-  std::vector<std::unique_ptr<JSONDumper>> Dumpers;
++  std::vector<std::unique_ptr<CToJSONDumper>> Dumpers;
+   Dumpers.reserve(Units.size());
+   for (ASTContext *Ctx : Units)
+-    Dumpers.push_back(std::make_unique<JSONDumper>(
++    Dumpers.push_back(std::make_unique<CToJSONDumper>(
+         OB, *Ctx, Opts, Dumpers.empty() ? nullptr : Dumpers.front().get()));
+ 
+   Dumpers.front()->writeProgram(Dumpers);
+ }
+ 
+-void JSONDumper::writeProgram(ArrayRef<std::unique_ptr<JSONDumper>> Units) {
++void CToJSONDumper::writeProgram(ArrayRef<std::unique_ptr<CToJSONDumper>> Units) {
+   const TranslationUnitDecl *TU = TUContext->getTranslationUnitDecl();
+   // Runs synchronously: this is the stream's first AddChild, so it takes the
+   // top-level path, which invokes the body rather than queueing it. Capturing
+   // by reference is safe only for that reason.
+   NodeDumper.AddChild([&] {
+     NodeDumper.Visit(TU);
+-    ConstDeclVisitor<JSONDumper>::Visit(TU);
++    ConstDeclVisitor<CToJSONDumper>::Visit(TU);
+     for (const auto &U : Units) {
+       ASTContext &Ctx = *U->TUContext;
+       const TranslationUnitDecl *UnitTU = Ctx.getTranslationUnitDecl();
+@@ -2384,7 +2384,7 @@ void JSONDumper::writeProgram(ArrayRef<std::unique_ptr<JSONDumper>> Units) {
+   });
+ }
+ 
+-void JSONDumper::emitLaunchParams(ASTContext &Ctx) {
++void CToJSONDumper::emitLaunchParams(ASTContext &Ctx) {
+   // The analysis result is local; AddChild queues the per-launch lambdas
+   // into Pending and they run *deferred* during the parent's final drain
+   // (after this function returns). Capture R/W by value so the lambdas
+@@ -2400,7 +2400,7 @@ void JSONDumper::emitLaunchParams(ASTContext &Ctx) {
+         [this, W = std::move(W)] { emitLaunchWarning(W); });
+ }
+ 
+-void JSONDumper::emitLaunchParam(const cuda_launch::LaunchRecord &R,
++void CToJSONDumper::emitLaunchParam(const cuda_launch::LaunchRecord &R,
+                                  ASTContext &Ctx) {
+   auto &OB = NodeDumper.OB;
+   OB.attribute("kind", "LaunchParam");
+@@ -2441,7 +2441,7 @@ void JSONDumper::emitLaunchParam(const cuda_launch::LaunchRecord &R,
+   }
+ }
+ 
+-void JSONDumper::emitLaunchWarning(const cuda_launch::LaunchWarning &W) {
++void CToJSONDumper::emitLaunchWarning(const cuda_launch::LaunchWarning &W) {
+   auto &OB = NodeDumper.OB;
+   OB.attribute("kind", "LaunchParamWarning");
+   OB.attributeObject("loc", [&] { NodeDumper.writeSourceLocation(W.Loc); });
+@@ -2452,7 +2452,7 @@ void JSONDumper::emitLaunchWarning(const cuda_launch::LaunchWarning &W) {
+     NodeDumper.writeBareDeclRefAsAttribute("host_function", W.HostFunction);
+ }
+ 
+-void JSONDumper::emitDim3Slot(StringRef Label, const cuda_launch::Dim3Axes &A,
++void CToJSONDumper::emitDim3Slot(StringRef Label, const cuda_launch::Dim3Axes &A,
+                               ASTContext &Ctx) {
+   NodeDumper.AddSingleChild(Label, [this, &A, &Ctx] {
+     if (!A.Resolved) {
+@@ -2477,7 +2477,7 @@ void JSONDumper::emitDim3Slot(StringRef Label, const cuda_launch::Dim3Axes &A,
+   });
+ }
+ 
+-void JSONDumper::emitExprSlot(StringRef Label, const Expr *E, ASTContext &Ctx,
++void CToJSONDumper::emitExprSlot(StringRef Label, const Expr *E, ASTContext &Ctx,
+                               int64_t DefaultValue) {
+   NodeDumper.AddSingleChild(Label, [this, E, &Ctx, DefaultValue] {
+     if (!E) {
+@@ -2488,7 +2488,7 @@ void JSONDumper::emitExprSlot(StringRef Label, const Expr *E, ASTContext &Ctx,
+   });
+ }
+ 
+-void JSONDumper::emitResolvedExprBody(const Expr *E, ASTContext &Ctx) {
++void CToJSONDumper::emitResolvedExprBody(const Expr *E, ASTContext &Ctx) {
+   if (!E) {
+     emitSyntheticIntegerLiteralBody(0);
+     return;
+@@ -2627,7 +2627,7 @@ private:
+ 
+ } // namespace
+ 
+-const Expr *JSONDumper::tryInlinePureCall(const CallExpr *CE) {
++const Expr *CToJSONDumper::tryInlinePureCall(const CallExpr *CE) {
+   if (!CE)
+     return nullptr;
+   const FunctionDecl *FD = CE->getDirectCallee();
+@@ -2680,7 +2680,7 @@ const Expr *JSONDumper::tryInlinePureCall(const CallExpr *CE) {
+   return Ret;
+ }
+ 
+-bool JSONDumper::tryResolveMemberAccessTargets(
++bool CToJSONDumper::tryResolveMemberAccessTargets(
+     const MemberExpr *ME,
+     const CXXConstructorDecl *&OutCtor,
+     const CXXConstructExpr *&OutCCE,
+@@ -2746,7 +2746,7 @@ bool JSONDumper::tryResolveMemberAccessTargets(
+   return false;
+ }
+ 
+-void JSONDumper::emitSubstitutedExprBody(
++void CToJSONDumper::emitSubstitutedExprBody(
+     const Expr *E,
+     llvm::DenseMap<const VarDecl *, const Expr *> Subst,
+     ASTContext &Ctx) {
+@@ -2813,7 +2813,7 @@ void JSONDumper::emitSubstitutedExprBody(
+   }
+ }
+ 
+-void JSONDumper::emitAxisChild(const Expr *AxE,
++void CToJSONDumper::emitAxisChild(const Expr *AxE,
+                                const cuda_launch::Dim3Axes &A,
+                                StringRef AxisName, ASTContext &Ctx) {
+   if (AxE) {
+@@ -2832,7 +2832,7 @@ void JSONDumper::emitAxisChild(const Expr *AxE,
+   NodeDumper.AddChild([this] { emitSyntheticIntegerLiteralBody(1); });
+ }
+ 
+-void JSONDumper::emitSyntheticIntegerLiteralBody(int64_t V,
++void CToJSONDumper::emitSyntheticIntegerLiteralBody(int64_t V,
+                                                  StringRef TypeName) {
+   auto &OB = NodeDumper.OB;
+   OB.attribute("kind", "IntegerLiteral");
+@@ -2840,7 +2840,7 @@ void JSONDumper::emitSyntheticIntegerLiteralBody(int64_t V,
+   OB.attribute("value", std::to_string(V));
+ }
+ 
+-void JSONDumper::emitSyntheticDim3CtorBody(const cuda_launch::Dim3Axes &A,
++void CToJSONDumper::emitSyntheticDim3CtorBody(const cuda_launch::Dim3Axes &A,
+                                            ASTContext &Ctx) {
+   auto &OB = NodeDumper.OB;
+   OB.attribute("kind", "CXXConstructExpr");
+@@ -2850,7 +2850,7 @@ void JSONDumper::emitSyntheticDim3CtorBody(const cuda_launch::Dim3Axes &A,
+   emitAxisChild(A.Z, A, "z", Ctx);
+ }
+ 
+-void JSONDumper::emitSyntheticMemberAxisBody(StringRef VarName,
++void CToJSONDumper::emitSyntheticMemberAxisBody(StringRef VarName,
+                                              StringRef AxisName) {
+   auto &OB = NodeDumper.OB;
+   OB.attribute("kind", "MemberExpr");
+@@ -2869,7 +2869,7 @@ void JSONDumper::emitSyntheticMemberAxisBody(StringRef VarName,
+   });
+ }
+ 
+-void JSONDumper::emitStmtAsIsInline(const Stmt *S) {
++void CToJSONDumper::emitStmtAsIsInline(const Stmt *S) {
+   // A SubstNonTypeTemplateParmExpr is a transparent wrapper around a concrete
+   // substituted value. This "attributes + manual child recursion" emission
+   // would give it inner=[replacement] (1 item), but the round-trip contract
+@@ -2894,7 +2894,7 @@ void JSONDumper::emitStmtAsIsInline(const Stmt *S) {
+   // is what made a lambda spliced into a launch argument or a const binding
+   // come out without its closure class, while the same LambdaExpr in the host
+   // function body carried one -- the same node, two shapes, one dump.
+-  ConstStmtVisitor<JSONDumper>::Visit(S);
++  ConstStmtVisitor<CToJSONDumper>::Visit(S);
+ 
+   // Nodes whose override dumps their children itself; recursing here as well
+   // would emit them twice. The upstream list also names OpenACC and SYCL
+@@ -2907,7 +2907,7 @@ void JSONDumper::emitStmtAsIsInline(const Stmt *S) {
+     BaseTraverser::Visit(Sub);
+ }
+ 
+-void JSONDumper::emitConstBindings(
++void CToJSONDumper::emitConstBindings(
+     llvm::ArrayRef<cuda_launch::LaunchRecord::ConstBinding> Bindings,
+     ASTContext &Ctx) {
+   if (Bindings.empty())
+@@ -2935,7 +2935,7 @@ void JSONDumper::emitConstBindings(
+       });
+ }
+ 
+-void JSONDumper::emitPathCondition(
++void CToJSONDumper::emitPathCondition(
+     llvm::ArrayRef<cuda_launch::LaunchRecord::PathConjunct> Conjuncts) {
+   if (Conjuncts.empty())
+     return;
+@@ -2953,7 +2953,7 @@ void JSONDumper::emitPathCondition(
+       });
+ }
+ 
+-void JSONDumper::emitSyntheticAndChainBody(
++void CToJSONDumper::emitSyntheticAndChainBody(
+     llvm::ArrayRef<cuda_launch::LaunchRecord::PathConjunct> Conjuncts) {
+   // Left-associative `&&` chain: emit the body of the outermost
+   // BinaryOperator. The first child is the && over Conjuncts[0..N-2]
+@@ -2978,7 +2978,7 @@ void JSONDumper::emitSyntheticAndChainBody(
+   NodeDumper.AddChild([this, Last] { emitConjunctChild(Last); });
+ }
+ 
+-void JSONDumper::emitConjunctChild(
++void CToJSONDumper::emitConjunctChild(
+     const cuda_launch::LaunchRecord::PathConjunct &PC) {
+   using Kind = cuda_launch::LaunchRecord::PathConjunct::Kind;
+   if (PC.K == Kind::Ge || PC.K == Kind::Le) {
+@@ -2992,7 +2992,7 @@ void JSONDumper::emitConjunctChild(
+   emitStmtAsIsInline(PC.Cond);
+ }
+ 
+-void JSONDumper::emitSyntheticUnaryNotBody(const Expr *Sub) {
++void CToJSONDumper::emitSyntheticUnaryNotBody(const Expr *Sub) {
+   auto &OB = NodeDumper.OB;
+   OB.attribute("kind", "UnaryOperator");
+   OB.attribute("type", "bool");
+@@ -3000,14 +3000,14 @@ void JSONDumper::emitSyntheticUnaryNotBody(const Expr *Sub) {
+   NodeDumper.AddChild([this, Sub] { emitStmtAsIsInline(Sub); });
+ }
+ 
+-void JSONDumper::emitSyntheticCompareBody(const VarDecl *Var,
++void CToJSONDumper::emitSyntheticCompareBody(const VarDecl *Var,
+                                           const Expr *Bound, bool IsGe) {
+   auto &OB = NodeDumper.OB;
+   OB.attribute("kind", "BinaryOperator");
+   OB.attribute("type", "bool");
+   OB.attribute("opcode", IsGe ? ">=" : "<=");
+   // LHS: synthetic DeclRefExpr to Var. No source range — this node was
+-  // not in the original AST. Mirrors the field set Clang's JSONNodeDumper
++  // not in the original AST. Mirrors the field set Clang's CToJSONNodeDumper
+   // emits for a real DeclRefExpr, minus the location data.
+   std::string VarName = Var ? Var->getNameAsString() : std::string();
+   std::string VarType =
+diff --git a/src/JSONNodeDumper.h b/src/JSONNodeDumper.h
+index 6df6acc..dfb932b 100644
+--- a/src/JSONNodeDumper.h
++++ b/src/JSONNodeDumper.h
+@@ -1,4 +1,4 @@
+-//===--- JSONNodeDumper.h - Printing of AST nodes to JSON -----------------===//
++//===--- CToJSONNodeDumper.h - Printing of AST nodes to JSON -----------------===//
+ //
+ //                     The LLVM Compiler Infrastructure
+ //
+@@ -66,16 +66,16 @@ struct SerializationOptions {
+ // Dumps AST nodes via a pluggable OutputBackend. The class is named for
+ // historical reasons; despite the name it is now backend-agnostic and can
+ // drive a JsonBackend, CborBackend, or any other future implementation.
+-class JSONNodeDumper
++class CToJSONNodeDumper
+     : public OutputStreamer,
+-      public ConstAttrVisitor<JSONNodeDumper>,
+-      public comments::ConstCommentVisitor<JSONNodeDumper, void,
++      public ConstAttrVisitor<CToJSONNodeDumper>,
++      public comments::ConstCommentVisitor<CToJSONNodeDumper, void,
+                                            const comments::FullComment *>,
+-      public ConstTemplateArgumentVisitor<JSONNodeDumper>,
+-      public ConstStmtVisitor<JSONNodeDumper>,
+-      public TypeVisitor<JSONNodeDumper>,
+-      public ConstDeclVisitor<JSONNodeDumper> {
+-  friend class JSONDumper;
++      public ConstTemplateArgumentVisitor<CToJSONNodeDumper>,
++      public ConstStmtVisitor<CToJSONNodeDumper>,
++      public TypeVisitor<CToJSONNodeDumper>,
++      public ConstDeclVisitor<CToJSONNodeDumper> {
++  friend class CToJSONDumper;
+ 
+ private:
+   const SourceManager *SM;
+@@ -94,14 +94,14 @@ private:
+   bool MutatedGlobalsComputed = false;
+   bool isGlobalMutated(const VarDecl *VD);
+ 
+-  using InnerAttrVisitor = ConstAttrVisitor<JSONNodeDumper>;
++  using InnerAttrVisitor = ConstAttrVisitor<CToJSONNodeDumper>;
+   using InnerCommentVisitor =
+-      comments::ConstCommentVisitor<JSONNodeDumper, void,
++      comments::ConstCommentVisitor<CToJSONNodeDumper, void,
+                                     const comments::FullComment *>;
+-  using InnerTemplateArgVisitor = ConstTemplateArgumentVisitor<JSONNodeDumper>;
+-  using InnerStmtVisitor = ConstStmtVisitor<JSONNodeDumper>;
+-  using InnerTypeVisitor = TypeVisitor<JSONNodeDumper>;
+-  using InnerDeclVisitor = ConstDeclVisitor<JSONNodeDumper>;
++  using InnerTemplateArgVisitor = ConstTemplateArgumentVisitor<CToJSONNodeDumper>;
++  using InnerStmtVisitor = ConstStmtVisitor<CToJSONNodeDumper>;
++  using InnerTypeVisitor = TypeVisitor<CToJSONNodeDumper>;
++  using InnerDeclVisitor = ConstDeclVisitor<CToJSONNodeDumper>;
+ 
+   void attributeOnlyIfTrue(StringRef Key, bool Value) {
+     // Routes through the abstract backend so all 90+ call sites convert
+@@ -301,7 +301,7 @@ public:
+   // ShareStreamWith, when non-null, makes this dumper write into the node
+   // tree that dumper is building rather than starting one of its own; see
+   // OutputStreamer's sharing constructor.
+-  JSONNodeDumper(OutputBackend &OB,
++  CToJSONNodeDumper(OutputBackend &OB,
+                                const SourceManager *SM,
+                                const PrintingPolicy &PrintPolicy,
+                                const comments::CommandTraits *Traits,
+@@ -483,8 +483,8 @@ public:
+                                 const comments::FullComment *);
+ };
+ 
+-class JSONDumper : public ASTNodeTraverser<JSONDumper, JSONNodeDumper> {
+-  JSONNodeDumper NodeDumper;
++class CToJSONDumper : public ASTNodeTraverser<CToJSONDumper, CToJSONNodeDumper> {
++  CToJSONNodeDumper NodeDumper;
+   // The translation unit this dumper is bound to, when it was built from an
+   // ASTContext. Null for the lower-level constructor, which is handed the
+   // SourceManager and friends directly.
+@@ -554,15 +554,15 @@ public:
+   // ShareStreamWith, when non-null, makes this dumper append to the node tree
+   // that dumper is writing instead of starting one of its own. dumpProgram
+   // uses it to put several translation units into a single program.
+-  JSONDumper(OutputBackend &OB, ASTContext &Ctx,
++  CToJSONDumper(OutputBackend &OB, ASTContext &Ctx,
+              const SerializationOptions &Opts,
+-             JSONDumper *ShareStreamWith = nullptr)
+-      : JSONDumper(OB, &Ctx.getCommentCommandTraits(),
++             CToJSONDumper *ShareStreamWith = nullptr)
++      : CToJSONDumper(OB, &Ctx.getCommentCommandTraits(),
+                    &Ctx.getSourceManager(), Ctx.getPrintingPolicy(), Opts,
+                    ShareStreamWith ? &ShareStreamWith->NodeDumper : nullptr) {
+     TUContext = &Ctx;
+   }
+-  JSONDumper(OutputBackend &OB, const comments::CommandTraits *Traits,
++  CToJSONDumper(OutputBackend &OB, const comments::CommandTraits *Traits,
+              const SourceManager *SM, const PrintingPolicy &PrintPolicy,
+              const SerializationOptions &Opts,
+              OutputStreamer *ShareStreamWith = nullptr)
+@@ -581,7 +581,7 @@ public:
+                           llvm::ArrayRef<ASTContext *> Units,
+                           const SerializationOptions &Opts);
+ 
+-  JSONNodeDumper &doGetNodeDelegate() { return NodeDumper; }
++  CToJSONNodeDumper &doGetNodeDelegate() { return NodeDumper; }
+ 
+   void VisitFunctionTemplateDecl(const FunctionTemplateDecl *FTD) {
+     writeTemplateDecl(FTD, true);
+@@ -605,12 +605,12 @@ public:
+ #endif
+ 
+ private:
+-  using BaseTraverser = ASTNodeTraverser<JSONDumper, JSONNodeDumper>;
++  using BaseTraverser = ASTNodeTraverser<CToJSONDumper, CToJSONNodeDumper>;
+ 
+   // Body of dumpProgram. Called on the dumper for the first unit -- that unit
+   // supplies the TranslationUnitDecl node itself -- with the per-unit dumpers
+   // in input order, all sharing this one's stream.
+-  void writeProgram(llvm::ArrayRef<std::unique_ptr<JSONDumper>> Units);
++  void writeProgram(llvm::ArrayRef<std::unique_ptr<CToJSONDumper>> Units);
+ 
+   void emitLaunchParams(ASTContext &Ctx);
+   void emitLaunchParam(const cuda_launch::LaunchRecord &R, ASTContext &Ctx);
