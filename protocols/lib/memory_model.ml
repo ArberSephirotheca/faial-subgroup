@@ -17,9 +17,16 @@
      of each thread (warps of [warp_size] consecutive linear thread ids).
      The loop protocol of a subgroup kernel is checked twice, once for
      same-warp pairs with [__syncwarp] as a barrier and once for the other
-     pairs without it; together the two cover every pair. *)
+     pairs without it; together the two cover every pair. A GLSL or WGSL
+     kernel with a subgroup barrier is checked the same way, with Vulkan's
+     subgroups: two threads of one workgroup with equal [gl_SubgroupID]. *)
 
-type warp_pairs = All_pairs | Same_warp of int | Different_warps of int
+type warp_pairs =
+  | All_pairs
+  | Same_warp of int
+  | Different_warps of int
+  | Same_subgroup
+  | Different_subgroups
 
 type t = { warp_synchronous : bool; warp_pairs : warp_pairs }
 
@@ -32,3 +39,5 @@ let to_string (m : t) : string =
   | Same_warp size -> Printf.sprintf "%s, same-warp pairs (size %d)" base size
   | Different_warps size ->
       Printf.sprintf "%s, different-warp pairs (size %d)" base size
+  | Same_subgroup -> base ^ ", same-subgroup pairs"
+  | Different_subgroups -> base ^ ", different-subgroup pairs"

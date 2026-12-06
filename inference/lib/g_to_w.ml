@@ -18,8 +18,9 @@
      [subgroup_axiom] states what Vulkan guarantees about them.
    - coopMatLoad and coopMatStore touch a whole tile: see [coopmat_access].
      A cooperative matrix value is an unknown scalar.
-   - barrier() is a workgroup barrier. Memory barriers and subgroup barriers
-     order nothing; subgroup operations give unknown values.
+   - barrier() is a workgroup barrier and subgroupBarrier() a subgroup
+     barrier. Memory barriers order nothing; subgroup operations give
+     unknown values.
    - A user call or an atomic inside an expression is hoisted into a statement
      before it. A switch becomes a chain of ifs.
    - An operation that is neither modeled nor known to be free of memory
@@ -1088,10 +1089,13 @@ and stmt (ctx : ctx) (f : func) (e : G.node) : W.Statement.t list =
   match e with
   | Aggregate { op = "EOpSequence" | "EOpScope"; args; _ } -> List.concat_map (stmt ctx f) args
   | Aggregate { op = "EOpBarrier"; _ } -> flush f @ [ barrier ]
+  | Aggregate { op = "EOpSubgroupBarrier"; _ } ->
+      (* The checker tells subgroups apart by gl_SubgroupID. *)
+      ctx.subgroup := true;
+      flush f @ [ Barrier { storage = false; work_group = false; sub_group = true } ]
   | Aggregate { op; _ }
     when op = "EOpGroupMemoryBarrier"
          || String.starts_with ~prefix:"EOpMemoryBarrier" op
-         || String.starts_with ~prefix:"EOpSubgroupBarrier" op
          || String.starts_with ~prefix:"EOpSubgroupMemoryBarrier" op ->
       flush f
   | Selection { ty = { basic = "void"; _ }; cond; then_; else_; _ } ->

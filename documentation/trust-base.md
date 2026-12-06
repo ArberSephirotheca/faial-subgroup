@@ -8,7 +8,13 @@ the behavior; update this note when a change alters a verdict rule.
 
 Without `--subgroup-size`, the CLI runs the upstream Faial pipeline. Its
 DRF result is the upstream memory-access-protocol check. It is not a
-subgroup-participation proof.
+subgroup-participation proof. A GLSL or WGSL subgroup barrier orders only
+two threads of one workgroup with equal `gl_SubgroupID`: such a kernel is
+checked once for those pairs, with the barrier, and once for the other
+pairs, without it. A subgroup barrier under a condition or loop that can
+differ inside a subgroup (one that mentions a name other than a kernel
+parameter, a block variable, or a subgroup id, size, or count) is erased,
+because Vulkan orders only the invocations that execute it.
 
 With `--subgroup-size N`, kernels that contain supported warp or matrix
 operations take the subgroup route, and the report has three verdicts:
@@ -80,6 +86,10 @@ turn a racy kernel into a pass.
   every enclosing control condition. Unsupported forms must fail
   explicitly, not become empty helper bodies, and ordinary routing must
   keep every reachable device helper.
+- **Aligned block barriers.** The phase analysis checks the pairs of
+  threads that take the same side of each condition around a block
+  barrier. CUDA and GLSL make a block barrier that only part of the block
+  reaches undefined, so a program that does this is outside the claim.
 - **User-supplied facts.** `--block-dim`, `--grid-dim`, `--assume`,
   `--assume-launch`, and `--launch-contract` rows constrain the ordinary
   analysis. The subgroup analysis takes `--block-dim`, `--assume`,
@@ -129,9 +139,11 @@ went unreported.
   false alarms. An `out` or `inout` argument is unknown after the call, and
   so is a private global that a helper uses; a helper sees an unknown
   value in a private global that its caller set. The
-  subgroup route covers CUDA only: in GLSL a subgroup barrier orders
-  nothing and a subgroup operation gives an unknown value. Memory barriers
-  order nothing either.
+  subgroup route covers CUDA only: in GLSL a subgroup operation gives an
+  unknown value, and memory barriers order nothing. A subgroup barrier
+  under a condition that is uniform in each subgroup but mentions another
+  name (a value read from memory at `gl_SubgroupID`, for example) is erased
+  and can raise a false alarm.
 - A barrier inside a loop sends the memory check to the aligned loop
   protocol. That protocol orders a `__syncwarp` only when the call has no
   mask or a literal mask (a macro expands to one). With a named constant
