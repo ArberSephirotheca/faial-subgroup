@@ -26,8 +26,14 @@ module Type = struct
     array : int list;  (** outermost first; 0 is unsized *)
     fields : field list;
     sampler : sampler option;
+    coopmat : coopmat option;
+        (** a cooperative matrix; [basic] is the component type *)
     qualifier : Qualifier.t;
   }
+
+  (* Rows and columns; absent for an NV matrix or a size given by a
+     specialization constant. *)
+  and coopmat = { rows : int option; columns : int option }
 
   and field = { name : string; ty : t }
 
@@ -172,6 +178,10 @@ let rec parse_type (j : Yojson.Basic.t) : Type.t =
               image = bool_field "image" s;
               texture = bool_field "texture" s;
             }
+      | _ -> None);
+    coopmat =
+      (match field "coopmat" j with
+      | `Assoc _ as c -> Some { rows = int_opt (field "rows" c); columns = int_opt (field "columns" c) }
       | _ -> None);
     qualifier = parse_qualifier (field "qualifier" j);
   }

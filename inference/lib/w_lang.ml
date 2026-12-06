@@ -2249,6 +2249,10 @@ module Expression = struct
     | Math of { fun_ : MathFunction.t; args : t list }
     | As of { expr : t; kind : ScalarKind.t; convert : int option }
     | ArrayLength of t
+    | Uninterpreted of { name : string; args : t list; ty : Type.t }
+        (** An unknown function of [args], the same for every thread. WGSL
+            has none; the GLSL front end uses it for the lane that stores
+            an element of a cooperative matrix. *)
 
   and image_query = Size of t option | NumLevels | NumLayers | NumSamples
 
@@ -2308,6 +2312,7 @@ module Expression = struct
     | Select { accept = e; _ } -> type_of e
     | As { kind; expr; convert } -> Type.cast kind convert (type_of expr)
     | ArrayLength _ -> Type.u32
+    | Uninterpreted { ty; _ } -> ty
     | Relational _ -> Type.bool
     | Unary { expr; _ } | Derivative { expr; _ } -> type_of expr
     | ImageQuery { image; query } -> (
@@ -2428,6 +2433,8 @@ module Expression = struct
         in
         ty ^ "(" ^ to_string expr ^ ")"
     | ArrayLength e -> "arrayLength(" ^ to_string e ^ ")"
+    | Uninterpreted { name; args; _ } ->
+        name ^ "(" ^ String.concat ", " (List.map to_string args) ^ ")"
 
   (** [sample_level_to_string t] returns a string representation of the sample
       level [t].
@@ -2507,6 +2514,7 @@ module Expression = struct
     | Math { fun_ = _; args } -> args
     | As { expr; _ } -> [ expr ]
     | ArrayLength e -> [ e ]
+    | Uninterpreted { args; _ } -> args
 
   (** Map applied to child expressions. *)
   let map (f : t -> t) : t -> t =
@@ -2571,6 +2579,7 @@ module Expression = struct
     | Math { fun_; args } -> Math { fun_; args = List.map f args }
     | As { expr; kind; convert } -> As { expr = f expr; kind; convert }
     | ArrayLength e -> ArrayLength (f e)
+    | Uninterpreted u -> Uninterpreted { u with args = List.map f u.args }
 
   let rec access_index ?(location = Location.empty) (index : int) (base : t) : t
       =

@@ -1,0 +1,17 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// A column of 16 halves is 256 bits: two uvec4 elements. With a stride of
+// 2 the columns of one tile do not overlap.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) buffer C { uvec4 c[]; };
+void main() {
+  if (gl_SubgroupID < 4u) {
+    uint tile = gl_WorkGroupID.x * 4u + gl_SubgroupID;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> m =
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(1.0);
+    coopMatStore(m, c, tile * 32u, 2u, gl_CooperativeMatrixLayoutColumnMajor);
+  }
+}

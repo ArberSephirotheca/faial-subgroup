@@ -55,8 +55,18 @@ let tests =
     (* A component of a memory element stands for the whole element. *)
     ("drf-shared-vec4-components.comp", [], 0);
     ("racy-shared-vec4-component.comp", [], 1);
-    (* An operation with memory effects that is not modeled is rejected. *)
-    ("unsupported-cooperative-matrix.comp", [], 2);
+    (* coopMatStore: one invocation of the subgroup stores each element, so
+       a subgroup does not race with itself; tiles that overlap race. *)
+    ("drf-coopmat-tiles.comp", [], 0);
+    ("racy-coopmat-overlapping-rows.comp", [], 1);
+    ("racy-coopmat-same-tile.comp", [], 1);
+    ("drf-coopmat-shared-staging.comp", [], 0);
+    ("racy-coopmat-missing-barrier.comp", [], 1);
+    (* A tile row or column covers its size in bits of array elements. *)
+    ("drf-coopmat-packed-column-major.comp", [], 0);
+    ("racy-coopmat-packed-stride.comp", [], 1);
+    (* A tile size from a specialization constant is rejected. *)
+    ("unsupported-coopmat-spec-size.comp", [], 2);
   ]
 
 let unsupported : Fpath.t list = [] |> List.map (fun x -> Fpath.(v "." / x))

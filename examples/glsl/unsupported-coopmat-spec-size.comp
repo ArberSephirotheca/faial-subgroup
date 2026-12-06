@@ -1,0 +1,16 @@
+#version 450
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// The number of rows is a specialization constant, chosen at pipeline
+// creation, so the tile a store covers is not known: the shader is
+// rejected rather than checked with a guessed size.
+layout(local_size_x = 32) in;
+layout(constant_id = 0) const uint ROWS = 16;
+layout(set = 0, binding = 0) buffer C { float c[]; };
+void main() {
+  coopmat<float, gl_ScopeSubgroup, ROWS, 16, gl_MatrixUseAccumulator> m =
+      coopmat<float, gl_ScopeSubgroup, ROWS, 16, gl_MatrixUseAccumulator>(1.0);
+  coopMatStore(m, c, 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+}
