@@ -267,19 +267,40 @@ protocol preserves loop structure and does not merge executions from different
 iterations.
 
 For a repeated workgroup barrier, this design recovers Faial's ordinary
-loop-aware ordering. For a repeated subgroup barrier, the fallback omits
-subgroup-local ordering; this is conservative and can report a potential race
-that the scoped phase encoding could discharge. Participation remains checked
-by the subgroup uniformity analysis in both cases.
+loop-aware ordering. For a repeated subgroup barrier, the fallback lowers each
+full-mask `__syncwarp` (no mask, or a literal mask) to `Sync.syncwarp`, a
+barrier on the reserved slot `-1`, and checks the protocol twice:
+
+```text
+same-warp pairs:      protocol with Sync.syncwarp,    and same_warp(task1, task2)
+different-warp pairs: protocol without Sync.syncwarp, and not same_warp(task1, task2)
+
+same_warp(t1, t2) = linear(t1) / N = linear(t2) / N
+linear(t)         = tid_x + bdim_x * tid_y + bdim_x * bdim_y * tid_z
+```
+
+Every pair of distinct threads satisfies exactly one of the two relations, so
+the union of the two reports covers all pairs. A warp barrier cannot order two
+threads of different warps, even through a chain of barriers: the chain must
+cross warps at a block barrier, which also orders the two threads directly.
+The grid-level check erases every `Sync`, so it sees no warp barrier in either
+run. A `__syncwarp` whose mask is a named constant is not lowered; the
+fallback then omits that ordering, which is conservative. Participation
+remains checked by the subgroup uniformity analysis in both cases; the
+aligned protocol trusts it, as it trusts block-barrier alignment.
 
 History: before 2026-12-05, extraction never set `may_repeat`, so neither
 the refusal nor the fallback ran from CUDA input, and a race between two
 iterations of a loop with a barrier was reported `drf_full: drf` on the
 subgroup route. The examples
 `examples/drf/racy-subgroup-loop-syncwarp.cu` and
-`examples/drf/racy-subgroup-loop-syncthreads.cu` pin the fix, and
-`examples/drf/drf-subgroup-loop-syncwarp-pair.cu` pins the conservative false
-alarm of the fallback for warp barriers.
+`examples/drf/racy-subgroup-loop-syncthreads.cu` pin the fix. Until
+2026-12-05 the fallback also dropped warp barriers, so
+`examples/drf/drf-subgroup-loop-syncwarp-pair.cu` was a false alarm; it is now
+DRF, and the two-warp examples
+`examples/drf/drf-subgroup-loop-syncwarp-warp-local.cu`,
+`examples/drf/drf-subgroup-loop-syncwarp-one-warp.cu`, and
+`examples/drf/racy-subgroup-loop-syncwarp-cross-warp.cu` pin the two runs.
 
 The aligned loop protocol also runs when the per-site result is DRF and
 `needs_complete_memory_check` holds, that is, when the protocol has an access

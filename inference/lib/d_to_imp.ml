@@ -73,6 +73,55 @@ let rec map_offset (f : D_lang.Expr.t -> D_lang.Expr.t) : d_pointer -> d_pointer
           if_false = map_offset f if_false;
         }
 
+(* The loop protocol of a subgroup kernel keeps a full-mask [__syncwarp] as
+   a warp barrier; the ordinary pipeline drops it. [mark_warp_barriers]
+   renames each [__syncwarp()] call, and each call whose mask is a literal
+   with the low 32 bits set, to [marked_syncwarp], which [infer] lowers to
+   [Sync.syncwarp]. Any other mask stays unmarked and orders nothing. *)
+let marked_syncwarp = "__faial_syncwarp"
+
+let mark_warp_barriers (program : D_lang.Program.t) : D_lang.Program.t =
+  let rec full_mask : D_lang.Expr.t -> bool = function
+    | IntegerLiteral v -> v land 0xffffffff = 0xffffffff
+    | Convert { arg; _ } -> full_mask arg
+    | _ -> false
+  in
+  let marked (args : D_lang.Expr.t list) : bool =
+    match args with [] -> true | [ mask ] -> full_mask mask | _ -> false
+  in
+  let rec stmt : D_lang.Stmt.t -> D_lang.Stmt.t = function
+    | SExpr
+        (CallExpr
+           ({ func = Ident ({ name; kind = Function; _ } as callee); args; _ } as
+            call))
+      when Variable.name name = "__syncwarp" && marked args ->
+        SExpr
+          (CallExpr
+             {
+               call with
+               func =
+                 Ident
+                   { callee with name = Variable.set_name marked_syncwarp name };
+               args = [];
+             })
+    | Seq (p, q) -> Seq (stmt p, stmt q)
+    | IfStmt i ->
+        IfStmt { i with then_stmt = stmt i.then_stmt; else_stmt = stmt i.else_stmt }
+    | WhileStmt c -> WhileStmt { c with body = stmt c.body }
+    | DoStmt c -> DoStmt { c with body = stmt c.body }
+    | SwitchStmt c -> SwitchStmt { c with body = stmt c.body }
+    | ForStmt f -> ForStmt { f with inc = stmt f.inc; body = stmt f.body }
+    | DefaultStmt p -> DefaultStmt (stmt p)
+    | CaseStmt c -> CaseStmt { c with body = stmt c.body }
+    | LambdaDecl l -> LambdaDecl { l with body = stmt l.body }
+    | s -> s
+  in
+  List.map
+    (function
+      | D_lang.Def.Kernel k -> D_lang.Def.Kernel { k with code = stmt k.code }
+      | d -> d)
+    program
+
 module Make (L : Logger) = struct
   let parse_bin ?(sign = Signedness.Signed) (op : string)
       (l : Imp.Infer_exp.t) (r : Infer_exp.t) : Infer_exp.t =
@@ -1144,6 +1193,14 @@ module Make (L : Logger) = struct
              { func = Ident { name = n; kind = Function; _ }; args = []; _ })
         when Variable.name n = "__syncthreads" ->
           Sync (Sync.syncthreads ?loc:n.location ())
+      (* Only [mark_warp_barriers] writes this name: it marks a full-mask
+         [__syncwarp] for the loop protocol of a subgroup kernel. Elsewhere
+         [__syncwarp] orders nothing here. *)
+      | SExpr
+          (CallExpr
+             { func = Ident { name = n; kind = Function; _ }; args = []; _ })
+        when Variable.name n = marked_syncwarp ->
+          Sync (Sync.syncwarp ?loc:n.location ())
       | SExpr
           (CallExpr
              { func = Ident { name = n; kind = Function; _ }; args = [ _ ]; _ })

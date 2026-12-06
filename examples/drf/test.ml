@@ -197,11 +197,20 @@ let tests =
     ( "racy-subgroup-loop-syncthreads.cu",
       [ "--subgroup-size=32"; "--block-dim=64" ],
       1 );
-    (* A known false alarm: the loop fallback keeps block-barrier alignment
-       but does not order warp barriers, so the second __syncwarp is not
-       seen. *)
+    (* The loop fallback treats a full-mask __syncwarp as a barrier for
+       threads of one warp: it checks same-warp pairs with the warp barriers
+       and the other pairs without them. *)
     ( "drf-subgroup-loop-syncwarp-pair.cu",
       [ "--subgroup-size=32"; "--block-dim=32" ],
+      0 );
+    ( "drf-subgroup-loop-syncwarp-warp-local.cu",
+      [ "--subgroup-size=32"; "--block-dim=64" ],
+      0 );
+    ( "drf-subgroup-loop-syncwarp-one-warp.cu",
+      [ "--subgroup-size=32"; "--block-dim=64" ],
+      0 );
+    ( "racy-subgroup-loop-syncwarp-cross-warp.cu",
+      [ "--subgroup-size=32"; "--block-dim=64" ],
       1 );
     (* A data-race free example as long as the analysis understands typedefs. *)
     ("drf-typedef.cu", [], 0);

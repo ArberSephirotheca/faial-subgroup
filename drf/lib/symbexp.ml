@@ -369,7 +369,16 @@ module MemoryModelAxioms = struct
       (n_div (linear Task2) (Num warp_size))
 
   let axiom_of (m : Memory_model.t) : bexp =
-    if m.warp_synchronous then b_not (same_warp ~warp_size:32) else b_true
+    let synchronous =
+      if m.warp_synchronous then b_not (same_warp ~warp_size:32) else b_true
+    in
+    let pairs =
+      match m.warp_pairs with
+      | Memory_model.All_pairs -> b_true
+      | Same_warp warp_size -> same_warp ~warp_size
+      | Different_warps warp_size -> b_not (same_warp ~warp_size)
+    in
+    b_and synchronous pairs
 end
 
 module SymAccess = struct

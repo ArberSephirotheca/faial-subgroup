@@ -65,8 +65,9 @@ iterations of a loop with a barrier was reported `drf_full: drf`. Check
 subgroup-route results from those builds again.
 
 - A barrier inside a loop sends the memory check to the aligned loop
-  protocol, which orders block barriers but not warp barriers, so a loop
-  that relies on `__syncwarp` can raise a false alarm.
+  protocol. That protocol orders a `__syncwarp` only when the call has no
+  mask or a literal mask (a macro expands to one). With a named constant
+  mask, a loop that relies on `__syncwarp` can raise a false alarm.
 
 - WMMA load/store footprints are recorded, but the memory check covers only
   ordinary source effects. Matrix-tile memory is not verified.

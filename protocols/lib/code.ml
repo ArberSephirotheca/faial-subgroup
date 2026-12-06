@@ -32,6 +32,10 @@ let rec exists (f : t -> bool) (i : t) : bool =
   | Loop { body = p; _ } | Decl { body = p; _ } -> exists f p
   | If (_, p, q) | Seq (p, q) -> exists f p || exists f q
 
+let is_syncwarp : t -> bool = function Sync s -> Sync.is_syncwarp s | _ -> false
+let has_syncwarp : t -> bool = exists is_syncwarp
+let erase_syncwarp : t -> t = filter (fun p -> not (is_syncwarp p))
+
 let reset_variable_kind (kernel_parameters : Variable.Set.t) : t -> t =
   let open State.Syntax in
   let reset_n ~loop_variables =

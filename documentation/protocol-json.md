@@ -43,7 +43,7 @@ gives two per kernel).
 |---|---|
 | `name` | the kernel's name |
 | `level` | `"block"` or `"grid"`: the level the kernel was prepared for. At grid level only the arrays every block shares remain, and barriers are gone |
-| `subgroup` | `true` when the run routes the kernel to the subgroup analysis. The export is then the protocol its memory check falls back on; collectives and participation are not part of a protocol and are not here |
+| `subgroup` | `true` when the run routes the kernel to the subgroup analysis. The export is then the protocol its memory check falls back on, without its warp barriers, so every `sync` is a block barrier; collectives, participation, and warp barriers are not part of a protocol and are not here |
 | `visibility` | `"__global__"` or `"__device__"` |
 | `block_dim`, `grid_dim` | `[x, y, z]` when the run fixed them, else `null` |
 | `arrays` | list of `ARRAY` |

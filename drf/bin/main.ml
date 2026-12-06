@@ -631,7 +631,8 @@ let main =
         ~delin_elide:(not no_delin_elide) ~delin_algo ~delin_check_vacuosity
         ~delin_weak_in_range ~delin_weak_in_range_for ~assumptions ~assume_dims
         ~assume_launch ~check_pre_sat
-        ~memory_model:{ Memory_model.warp_synchronous = assume_warp_synch }
+        ~memory_model:
+          { Memory_model.default with warp_synchronous = assume_warp_synch }
         ~cbor ~stop_at ~infer_cond_bound ~rules_file
     in
     let ui =

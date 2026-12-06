@@ -439,6 +439,7 @@ let subgroup_target_config (subgroup_size : int) : SM.Target_config.t =
 
 let kernel_of_routed ~rejected
     ~(ordinary_kernels : Protocols.Kernel.t StringMap.t)
+    ~(loop_kernels : Protocols.Kernel.t StringMap.t)
     (kernel : Subgroup_source.routed_kernel) : kernel option =
   let rejected_name name =
     List.exists (fun (r : Imp.Rejected_kernel.t) -> r.kernel = name) rejected
@@ -458,7 +459,7 @@ let kernel_of_routed ~rejected
                 (D_lang.Kernel.label source));
           exit 2)
   | Subgroup_source.Subgroup_matrix subgroup -> (
-      match StringMap.find_opt subgroup.matrix_kernel.name ordinary_kernels with
+      match StringMap.find_opt subgroup.matrix_kernel.name loop_kernels with
       | Some loop_protocol -> Some (Subgroup_kernel { subgroup; loop_protocol })
       | None when rejected_name subgroup.matrix_kernel.name -> None
       | None ->
@@ -496,11 +497,27 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
         Protocol_parser.Silent.d_program_to_proto ~opaque_calls ~infer_cond_bound
           ?only_kernel ~ignore_asserts ~rules options program
       in
-      let ordinary_kernels =
-        ordinary.kernels
+      let by_name kernels =
+        kernels
         |> Protocols.Kernel.uniquify_names
         |> List.map (fun k -> (Protocols.Kernel.name k, k))
         |> StringMap.of_list
+      in
+      let ordinary_kernels = by_name ordinary.kernels in
+      (* A subgroup kernel's loop protocol keeps its full-mask [__syncwarp]
+         calls as warp barriers; see [loop_protocol_memory_outcome]. *)
+      let loop_kernels =
+        if
+          List.exists
+            (function Subgroup_source.Subgroup_matrix _ -> true | _ -> false)
+            routed
+        then
+          (Protocol_parser.Silent.d_program_to_proto ~opaque_calls
+             ~infer_cond_bound ?only_kernel ~ignore_asserts ~rules
+             ~warp_barriers:true options program)
+            .kernels
+          |> by_name
+        else ordinary_kernels
       in
       {
         options;
@@ -508,7 +525,8 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
         kernels =
           routed
           |> List.filter_map
-               (kernel_of_routed ~rejected:ordinary.rejected ~ordinary_kernels);
+               (kernel_of_routed ~rejected:ordinary.rejected ~ordinary_kernels
+                  ~loop_kernels);
       }
 
 let parse_without_subgroup_config ~filename ~block_dim ~grid_dim ~includes
@@ -832,13 +850,18 @@ let only_kernel (a : t) (ks : kernel list) : kernel list =
 
 (* Every kernel the run would analyse, at the MAP stage, once per level the
    run checks. A subgroup kernel is exported by the protocol its memory
-   check falls back on; what the subgroup analysis adds (collectives,
-   participation) is not part of a protocol and is not here. *)
+   check falls back on, without its warp barriers: a consumer reads every
+   [sync] as a block barrier. What the subgroup analysis adds (collectives,
+   participation, warp barriers) is not part of a protocol and is not here. *)
 let export_protocol (a : t) : Yojson.Basic.t =
   a.kernels |> only_kernel a
   |> List.concat_map (fun (k : kernel) ->
       let subgroup =
         match k with Subgroup_kernel _ -> true | Ordinary_kernel _ -> false
+      in
+      let protocol = kernel_protocol k in
+      let protocol =
+        { protocol with code = Code.erase_syncwarp protocol.code }
       in
       List.map
         (fun arch ->
@@ -848,7 +871,7 @@ let export_protocol (a : t) : Yojson.Basic.t =
                 ("level", `String (Architecture.to_string arch));
                 ("subgroup", `Bool subgroup);
               ]
-            (map_stage arch a (kernel_protocol k)))
+            (map_stage arch a protocol))
         a.archs)
   |> Protocols.Protocol_json.document
 
@@ -959,7 +982,34 @@ let run (a : t) : App_analysis.t list =
     (* The subgroup result is a DRF judgment, so its loop-aligned fallback must
        not inherit the detector-only access filter. *)
     let complete_options = { a with only_true_data_races = false } in
-    let ordinary = check_ordinary_until complete_options kernel a.archs in
+    (* A full-mask [__syncwarp] orders the threads of one warp only. Check the
+       same-warp pairs with it as a barrier and the other pairs without it;
+       every pair of distinct threads falls in exactly one of the two runs. *)
+    let without_syncwarp = { kernel with code = Code.erase_syncwarp kernel.code } in
+    let runs =
+      match a.subgroup_size with
+      | Some size when Code.has_syncwarp kernel.code ->
+          let pairs warp_pairs =
+            {
+              complete_options with
+              memory_model = { a.memory_model with warp_pairs };
+            }
+          in
+          [
+            (" pairs=same-warp", pairs (Memory_model.Same_warp size), kernel);
+            ( " pairs=different-warp",
+              pairs (Memory_model.Different_warps size),
+              without_syncwarp );
+          ]
+      | Some _ | None -> [ ("", complete_options, without_syncwarp) ]
+    in
+    let report =
+      List.concat_map
+        (fun (tag, options, kernel) ->
+          (check_ordinary_until options kernel a.archs).report
+          |> List.map (fun solution -> (tag, solution)))
+        runs
+    in
     let classify (solution : Solve_drf.Solution.t) =
       match solution.outcome with
       | Solve_drf.Outcome.Drf | Solve_drf.Outcome.Drf_with_core _ ->
@@ -968,19 +1018,19 @@ let run (a : t) : App_analysis.t list =
       | Solve_drf.Outcome.Unknown ->
           Subgroup_solver.Solver_unknown "loop-aware Faial protocol"
     in
-    let classifications = List.map classify ordinary.report in
+    let classifications = List.map (fun (_, solution) -> classify solution) report in
     let classifications =
       match classifications with
       | [] -> [ Subgroup_solver.Solver_unsat_drf ]
       | classifications -> classifications
     in
     let evidence =
-      match ordinary.report with
+      match report with
       | [] ->
           [ "loop_protocol#0 source=faial_aligned_protocol solver=unsat(drf)" ]
       | report ->
           report
-          |> List.mapi (fun index (solution : Solve_drf.Solution.t) ->
+          |> List.mapi (fun index (tag, (solution : Solve_drf.Solution.t)) ->
               let classification = classify solution in
               let details =
                 match solution.outcome with
@@ -998,8 +1048,8 @@ let run (a : t) : App_analysis.t list =
                     ""
               in
               Printf.sprintf
-                "loop_protocol#%d source=faial_aligned_protocol%s %s" index
-                details
+                "loop_protocol#%d source=faial_aligned_protocol%s%s %s" index
+                tag details
                 (Subgroup_solver.classification_to_string classification))
     in
     Subgroup_solver.loop_protocol_outcome ~config
