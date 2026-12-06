@@ -54,7 +54,8 @@ turn a racy kernel into a pass.
   Vectors, structs, matrices, and small arrays in locals, parameters, and
   uniforms are split into scalar leaves; a helper that returns one becomes
   one function per leaf. Each buffer block member is memory (a non-array
-  member is a one-cell array), each uniform leaf a kernel parameter, and an
+  member is a one-cell array), each uniform leaf a kernel parameter named
+  by its path (`outp.sizes[0].x`, a name `--assume` accepts), and an
   image or texture an array indexed by its coordinate. Every access to a
   memory global carries the global's array dimensions: a component of an
   element stands for the whole element. A private global (a module-scope

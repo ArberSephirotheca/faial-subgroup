@@ -78,8 +78,9 @@ rule read = parse
      [IsThreadUnif] node directly. A name registered in [Predicates]
      (e.g. [nonneg], [bvumul_noovfl]) lexes as [PRED] so the grammar
      turns a call into a boolean [Pred] node; every other name is a
-     plain [IDENT]. *)
-  | ['a'-'z' 'A'-'Z' '_' '$']['a'-'z' 'A'-'Z' '_' '.' '$' '0'-'9']* as id
+     plain [IDENT]. A constant index is part of a name: the GLSL front end
+     names a uniform array leaf like [outp.sizes[0].x]. *)
+  | ['a'-'z' 'A'-'Z' '_' '$'](['a'-'z' 'A'-'Z' '_' '.' '$' '0'-'9'] | '[' ['0'-'9']+ ']')* as id
       { if String.equal id Protocols.Exp.is_thread_unif_name then IS_THREAD_UNIF
         else if String.equal id Protocols.Exp.is_thread_distinct_name then
           IS_THREAD_DISTINCT

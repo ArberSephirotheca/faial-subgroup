@@ -61,6 +61,14 @@ let accepts : unit Alcotest.test_case list =
       (mk ~binder:"max_expert" "__is_thread_unif(max_expert)");
     ok "binder=x: __is_thread_distinct(x)" (mk ~binder:"x" "__is_thread_distinct(x)");
     ok "kernel=k: bvumul_noovfl(a, b)" (mk ~kernel:"k" "bvumul_noovfl(a, b)");
+    (* a constant index is part of a name: GLSL uniform array leaves *)
+    ( "outp.sizes[0].x >= 1",
+      `Quick,
+      fun () ->
+        Alcotest.(check (list string))
+          "one name" [ "outp.sizes[0].x" ]
+          (Exp.b_free_names (bx "outp.sizes[0].x >= 1") Variable.Set.empty
+          |> Variable.Set.elements |> List.map Variable.name) );
   ]
 
 let rejects : unit Alcotest.test_case list =
@@ -79,6 +87,8 @@ let rejects : unit Alcotest.test_case list =
     err "binder=x,line=-3: x < 10";
     (* the bexp itself fails to parse *)
     err "binder=x: )";
+    (* only a constant index is part of a name *)
+    err "a[i] > 0";
   ]
 
 let () =
