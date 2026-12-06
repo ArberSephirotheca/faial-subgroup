@@ -39,8 +39,6 @@ type t = {
   vacuous : Protocols.Exp.bexp option;
 }
 
-let is_safe (a : t) : bool = a.report |> List.for_all Solve_drf.Solution.is_safe
-
 let verdict (a : t) : Verdict.t =
   match a.vacuous with
   | Some _ -> Verdict.Vacuous
@@ -60,3 +58,7 @@ let verdict (a : t) : Verdict.t =
     if has_race then Verdict.Racy
     else if has_unknown then Verdict.Timeout
     else Verdict.Drf
+
+(* Safe means the [Drf] verdict: a vacuous or access-free kernel has an
+   empty report, which proves nothing. *)
+let is_safe (a : t) : bool = verdict a = Verdict.Drf

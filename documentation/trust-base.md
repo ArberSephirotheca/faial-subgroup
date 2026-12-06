@@ -28,7 +28,9 @@ A pass holds only under the extracted events and the supplied launch facts.
 
 - Unknown, timeout, and unsupported results.
 - Rejected kernels. An empty `kernels` list with a nonempty `rejected`
-  list is not a DRF result.
+  list is not a DRF result. With `--json` the run exits 0 when it
+  completes, whatever the verdicts; read `kernels` and `rejected`, not the
+  exit status.
 - A `vacuous` result: with `--check-pre-sat` (or `--assume-delin`),
   inconsistent launch assumptions give `vacuous`, not DRF.
 - A memory-only pass when participation fails.

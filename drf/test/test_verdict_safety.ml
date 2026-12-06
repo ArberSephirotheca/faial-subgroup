@@ -780,7 +780,10 @@ let test_vacuous_and_access_free_verdicts () : unit =
     { (analysis []) with kernel = ordinary_kernel ~code:Code.Skip }
   in
   Alcotest.check verdict "access-free kernel" Verdict.Zero_accesses
-    (Analysis.verdict access_free)
+    (Analysis.verdict access_free);
+  Alcotest.(check (list bool))
+    "neither is safe" [ false; false ]
+    [ Analysis.is_safe vacuous; Analysis.is_safe access_free ]
 
 let tests : unit Alcotest.test_case list =
   [

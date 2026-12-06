@@ -34,7 +34,7 @@ let rec n_eval_res ?(env = default_env) (n : Exp.nexp) :
   | Var x -> env x
   | Unary (BitNot, e) ->
       let* n = n_eval_res ~env e in
-      Ok (Int32.neg n)
+      Ok (Int32.lognot n)
   | Unary (Negate, e) ->
       let* n = n_eval_res ~env e in
       Ok (Int32.mul Int32.minus_one n)
