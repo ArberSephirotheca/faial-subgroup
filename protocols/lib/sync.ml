@@ -41,8 +41,21 @@ let is_syncthreads (s : t) : bool =
   && s.id = syncthreads_id
   && s.participants = None
 
+(* A full-mask [__syncwarp] orders the threads of one warp only, so it is
+   not a block barrier. It appears only in the loop protocol of a subgroup
+   kernel, on the reserved slot -1, and that analysis checks same-warp
+   pairs with it and the other pairs without it. *)
+let syncwarp_id : Exp.nexp = Exp.Num (-1)
+
+let syncwarp ?loc () : t =
+  { mode = Mode.ArriveAndWait; id = syncwarp_id; participants = None; loc }
+
+let is_syncwarp (s : t) : bool =
+  s.mode = Mode.ArriveAndWait && s.id = syncwarp_id && s.participants = None
+
 let to_string (s : t) : string =
   if is_syncthreads s then "__syncthreads"
+  else if is_syncwarp s then "__syncwarp"
   else
     let args_s =
       match s.participants with

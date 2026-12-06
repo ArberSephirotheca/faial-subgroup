@@ -12,11 +12,23 @@
      keep normal race-detection semantics. Opt-in soundness downgrade:
      the verdict only holds on pre-Volta hardware (or with
      [-arch sm_60 -Xptxas -dlcm=cg] and no independent thread
-     scheduling features). *)
+     scheduling features).
+   - [warp_pairs]: which thread pairs a race goal ranges over, by the warp
+     of each thread (warps of [warp_size] consecutive linear thread ids).
+     The loop protocol of a subgroup kernel is checked twice, once for
+     same-warp pairs with [__syncwarp] as a barrier and once for the other
+     pairs without it; together the two cover every pair. *)
 
-type t = { warp_synchronous : bool }
+type warp_pairs = All_pairs | Same_warp of int | Different_warps of int
 
-let default : t = { warp_synchronous = false }
+type t = { warp_synchronous : bool; warp_pairs : warp_pairs }
+
+let default : t = { warp_synchronous = false; warp_pairs = All_pairs }
 
 let to_string (m : t) : string =
-  if m.warp_synchronous then "warp-synchronous" else "standard"
+  let base = if m.warp_synchronous then "warp-synchronous" else "standard" in
+  match m.warp_pairs with
+  | All_pairs -> base
+  | Same_warp size -> Printf.sprintf "%s, same-warp pairs (size %d)" base size
+  | Different_warps size ->
+      Printf.sprintf "%s, different-warp pairs (size %d)" base size

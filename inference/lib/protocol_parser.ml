@@ -51,8 +51,12 @@ module Make (L : Logger.Logger) = struct
 
   let d_program_to_proto ?(ignore_asserts = false)
       ?(opaque_calls = Opaque_call_policy.default) ?(only_globals = true)
-      ?(rules = Imp.Idiom_rewrite.all) ?infer_cond_bound ?only_kernel (options : Gv_parser.t)
+      ?(rules = Imp.Idiom_rewrite.all) ?infer_cond_bound ?only_kernel
+      ?(warp_barriers = false) (options : Gv_parser.t)
       (program : D_lang.Program.t) : proto_kernel t =
+    let program =
+      if warp_barriers then D_to_imp.mark_warp_barriers program else program
+    in
     imp_of_d_program ~ignore_asserts ~opaque_calls options program
     |> proto_of_imp ~only_globals ~rules ?infer_cond_bound ?only_kernel
 

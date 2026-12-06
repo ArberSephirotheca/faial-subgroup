@@ -1012,8 +1012,53 @@ module Subgroup = struct
     check [C_lang.c_attr_shared] 4 1;
     check [] 8 1
 
+  (* Only the loop protocol of a subgroup kernel asks for warp barriers, and
+     only a full-mask [__syncwarp] becomes one. *)
+  let test_loop_protocol_marks_full_mask_warp_barriers () : unit =
+    let call name args = Stmt.SExpr (call_expr name args) in
+    let code =
+      Stmt.from_list
+        [
+          call "__syncwarp" [];
+          call "__syncwarp" [ IntegerLiteral 0xffffffff ];
+          call "__syncwarp" [ IntegerLiteral 0xffff ];
+          call "__syncwarp" [ ident "mask" ];
+          call "__syncthreads" [];
+        ]
+    in
+    let rec syncs : Code.t -> Sync.t list = function
+      | Sync s -> [ s ]
+      | Loop { body; _ } | Decl { body; _ } -> syncs body
+      | If (_, p, q) | Seq (p, q) -> syncs p @ syncs q
+      | Access _ | Skip -> []
+    in
+    let check warp_barriers ~warp ~block =
+      let parsed =
+        Protocol_parser.Silent.d_program_to_proto ~warp_barriers
+          (Gv_parser.make ())
+          [ D_lang.Def.Kernel (kernel "warp_barriers" code) ]
+      in
+      match parsed.kernels with
+      | [ k ] ->
+          let count f = List.length (List.filter f (syncs k.code)) in
+          Alcotest.(check (pair int int))
+            (Printf.sprintf "warp and block barriers (warp_barriers=%b)"
+               warp_barriers)
+            (warp, block)
+            (count Sync.is_syncwarp, count Sync.is_syncthreads);
+          Alcotest.(check (list string))
+            "erasing warp barriers keeps the block barrier" [ "__syncthreads" ]
+            (List.map Sync.to_string (syncs (Code.erase_syncwarp k.code)))
+      | kernels ->
+          Alcotest.failf "expected one kernel, got %d" (List.length kernels)
+    in
+    check false ~warp:0 ~block:1;
+    check true ~warp:2 ~block:1
+
   let tests =
     [
+      ( "loop protocol marks full-mask warp barriers", `Quick,
+        test_loop_protocol_marks_full_mask_warp_barriers );
       ( "test_nullptr_parses_as_uniform_zero",
         `Quick,
         test_nullptr_parses_as_uniform_zero );
