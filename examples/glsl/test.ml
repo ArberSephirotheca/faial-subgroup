@@ -52,6 +52,9 @@ let tests =
     ("racy-nested-runtime-index.comp", [], 1);
     (* An out argument is unknown after the call. *)
     ("racy-out-parameter.comp", [], 1);
+    (* So is a private global that a helper uses. *)
+    ("racy-private-global-helper.comp", [], 1);
+    ("drf-private-global.comp", [], 0);
     (* A component of a memory element stands for the whole element. *)
     ("drf-shared-vec4-components.comp", [], 0);
     ("racy-shared-vec4-component.comp", [], 1);

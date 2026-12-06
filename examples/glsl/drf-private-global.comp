@@ -1,0 +1,13 @@
+#version 450
+// Only main uses the private global idx, so it keeps its value across the
+// call to a helper that sets another one.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+uint idx;
+uint scale;
+void set_scale() { scale = 2u; }
+void main() {
+  idx = gl_LocalInvocationID.x;
+  set_scale();
+  data[idx] = scale;
+}

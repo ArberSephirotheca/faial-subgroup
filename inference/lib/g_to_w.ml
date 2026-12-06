@@ -202,6 +202,9 @@ type ctx = {
   functions : (string, fn_info) Hashtbl.t;  (** by mangled name *)
   counter : int ref;
   subgroup : bool ref;  (** a subgroup built-in is used *)
+  helper_globals : int list;
+      (** private globals that a function other than main uses: each
+          function has its own copy, so a call makes the caller's unknown *)
 }
 
 let new_func ?(return_leaf = None) () : func =
@@ -916,6 +919,10 @@ and call (ctx : ctx) (f : func) ~(name : string) ~(args : G.node list) ~(ty : G.
       | Some ("out" | "inout"), None -> unsupported loc "out argument that is not a variable"
       | _ -> ())
     places;
+  (* So may a private global that a helper uses. *)
+  List.iter
+    (fun id -> match Hashtbl.find_opt f.local_vars id with Some (Leaves l) -> store f loc (Local l) Big | _ -> ())
+    ctx.helper_globals;
   result
 
 and store (f : func) (loc : Location.t) (p : place) (v : split) : unit =
@@ -1357,13 +1364,41 @@ let function_entries (ctx : ctx) ~(local_size : Dim3.t) (e : G.node) (inits : G.
       else [ Function (build None) ]
   | _ -> []
 
+(* The private globals (module-scope variables that are not memory) that
+   the functions other than main use. A private global is a local of each
+   function that uses it. *)
+let helper_globals (items : G.node list) : int list =
+  let ids = Hashtbl.create 8 in
+  let rec walk (n : G.node) : unit =
+    let opt = Option.iter walk in
+    match n with
+    | Symbol { id; ty; _ } -> if ty.qualifier.storage = "global" then Hashtbl.replace ids id ()
+    | Constant _ | Unknown _ -> ()
+    | Binary { left; right; _ } -> walk left; walk right
+    | Unary { operand; _ } -> walk operand
+    | Aggregate { args; _ } -> List.iter walk args
+    | Selection { cond; then_; else_; _ } -> walk cond; opt then_; opt else_
+    | Loop { cond; body; incr; _ } -> opt cond; opt body; opt incr
+    | Branch { expr; _ } -> opt expr
+    | Switch { cond; body; _ } -> walk cond; walk body
+  in
+  List.iter
+    (function
+      | G.Aggregate { op = "EOpFunction"; name = Some n; args; _ } when base_name n <> "main" -> List.iter walk args
+      | _ -> ())
+    items;
+  List.sort compare (List.of_seq (Hashtbl.to_seq_keys ids))
+
 (* The program, and whether it uses a subgroup built-in (then the kernel
    needs [subgroup_axiom]). *)
 let translate (u : G.t) : (W.Program.t * bool, string) result =
-  let ctx = { globals = Hashtbl.create 16; functions = Hashtbl.create 8; counter = ref 0; subgroup = ref false } in
   let items = match u.root with Aggregate { op = "EOpSequence"; args; _ } -> args | r -> [ r ] in
   let linker, items =
     List.partition (function G.Aggregate { op = "EOpLinkerObjects"; _ } -> true | _ -> false) items
+  in
+  let ctx =
+    { globals = Hashtbl.create 16; functions = Hashtbl.create 8; counter = ref 0; subgroup = ref false;
+      helper_globals = helper_globals items }
   in
   try
     let declarations =
