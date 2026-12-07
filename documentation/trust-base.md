@@ -127,15 +127,17 @@ turn a racy kernel into a pass.
   threads that take the same side of each condition around a block
   barrier. CUDA and GLSL make a block barrier that only part of the block
   reaches undefined, so a program that does this is outside the claim.
-- **Integer arithmetic.** Values are mathematical integers. A difference
-  of unsigned values wraps at 2^32, the width of CUDA's `unsigned`, and so
-  does a sum that contains such a difference (`threadIdx.x - 2 + 2`); such
-  a difference converted to `int` is the signed difference
-  (`(int)(threadIdx.x - 1)` is `-1` for thread 0), and a negative value
-  converted to `unsigned` wraps once. Any other overflow (of a sum or a
-  product, of a signed value, of a conversion to `int`, or of a 64-bit
-  type) is taken not to happen. A race that needs such an overflow is
-  outside the claim.
+- **Integer arithmetic.** Values are mathematical integers. A sum of
+  32-bit values with an unsigned difference or a conversion to `unsigned`
+  in it is computed exactly and, when it is negative, wraps once at 2^32,
+  the width of CUDA's `unsigned`: `threadIdx.x - 1` is `2^32 - 1` for
+  thread 0, `threadIdx.x - 2 + 2` is `threadIdx.x`, `threadIdx.x + off`
+  with `int off = -1` is `threadIdx.x - 1`, and `(unsigned)(-1)` is
+  `2^32 - 1`. Converted to `int`, such a sum is the exact signed value
+  (`(int)(threadIdx.x - 1 - 1)` is `-2` for thread 0). Any other overflow
+  (of a sum or a product past 2^32, of a signed value, of a conversion to
+  `int`, or of a 64-bit type) is taken not to happen. A race that needs
+  such an overflow is outside the claim.
 - **Same-value stores.** Two stores of the same integer literal, also into
   a float element, are taken not to conflict, on every route; the CUDA and
   Vulkan memory models still count them as a data race. A float literal
@@ -228,6 +230,28 @@ array element gets a store, a local becomes unknown); a mutable local
 reference bound to memory, a const one in a function with a barrier, and a
 reference parameter that a function with a barrier assigns, are rejected:
 the report names the kernel as unsupported.
+Builds before PR #41 had more on the ordinary route: a negative `int`
+added to an unsigned value (`threadIdx.x + off` with `off == -1`) went past
+2^32, as the conversion wrapped and the sum did not, and two unsigned
+differences in a row (`(int)(threadIdx.x - 1 - 1)`) kept one wrap; an
+assignment before a loop with no init became the loop's init even when it
+reads the loop variable (`i = i - 2; for (; i < 4; i++)`), so it ran twice;
+a loop variable that the body assigns under a condition kept its range and
+its exit value (`for (i = 0; i < 10; i++) if (i == 2) i = 20;`); and a
+store through a member, a method or an address went to a copy: a
+reference parameter bound to a member of an element (`set(r[0].a, v)`), a
+method called on an element (`r[0].put(v)`, also on a member of one), a
+method called through a pointer (`r->put(v)` was dropped), a method on a
+local, and a function that takes the address of a local (`zero(&i)`). After
+the call, the element is now written (unless the method is const) and the
+local is unknown. A pointer kept in a variable to a local, or into an
+element's member (`unsigned *p = &r[0].a;`, a member array, a sub-struct),
+and a store to a reference parameter's member or to a method's object in a
+function with a barrier, are rejected.
+One is still open on the CUDA routes: a postfix `++` or `--` whose value is
+used (`y[i--]`, `while (i-- > 0)`) gives the new value, not the old one,
+because `cu-to-json` does not say which form it is. A race through that
+value can go unreported.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

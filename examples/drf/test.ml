@@ -338,6 +338,51 @@ let tests =
        value unless a barrier lies between, which is rejected. *)
     ("drf-const-reference-to-memory.cu", [], 0);
     ("unsupported-const-reference-barrier.cu", [], 1);
+    (* A sum with an unsigned difference or conversion in it is exact and
+       wraps once at the end: a negative int added to an unsigned value
+       wrapped on its own, and of two differences in a row both wrapped. A
+       conversion alone still wraps. *)
+    ("racy-negative-int-plus-unsigned.cu", [], 1);
+    ("racy-unsigned-two-differences.cu", [ "--block-dim=3" ], 1);
+    ("racy-int-to-unsigned-wraps.cu", [], 1);
+    ("drf-int-to-unsigned-round-trip.cu", [], 0);
+    (* An assignment before a loop with no init became the init even when
+       it reads the loop variable, so it ran twice. *)
+    ("racy-loop-init-reads-loop-var.cu", [], 1);
+    (* A loop variable the body assigns under a condition has no range and
+       no exit value. *)
+    ("racy-loop-exit-after-body-assign.cu", [], 1);
+    ("racy-loop-var-assigned-in-branch.cu", [], 1);
+    (* Writes through a member, a method or an address. A reference to a
+       member of an element writes the element back; so does a method on
+       an element, also through a pointer ([r->put(v)] was dropped), unless
+       it is const. A local or a member of one that a reference, a method
+       or an address reaches is unknown after the call. *)
+    ("racy-reference-param-element-member.cu", [], 1);
+    ("racy-reference-param-nested-member.cu", [], 1);
+    ("racy-reference-param-local-member.cu", [], 1);
+    ("racy-method-on-element.cu", [], 1);
+    ("racy-method-on-member.cu", [], 1);
+    ("racy-method-on-local.cu", [], 1);
+    ("racy-method-through-pointer.cu", [], 1);
+    ("racy-method-through-pointer-offset.cu", [], 1);
+    ("drf-method-through-pointer.cu", [], 0);
+    ("drf-method-on-own-element.cu", [], 0);
+    ("drf-method-const.cu", [], 0);
+    ("racy-pointer-to-local-call.cu", [], 1);
+    ("racy-pointer-to-local-record-call.cu", [], 1);
+    ("drf-pointer-to-local-call.cu", [], 0);
+    (* A pointer to a local kept in a variable, or into the copy of an
+       element ([&r[0].a], [r[0].a] as an array, [&r[0].in]), is rejected:
+       a store through it went to nothing. So is a store to a reference
+       parameter's member, or to a method's object, before a barrier: the
+       write-back after the call would follow the barrier. *)
+    ("unsupported-pointer-to-local.cu", [], 1);
+    ("unsupported-pointer-to-element-member.cu", [], 1);
+    ("unsupported-pointer-to-member-array.cu", [], 1);
+    ("unsupported-pointer-to-sub-struct.cu", [], 1);
+    ("unsupported-reference-param-member-barrier.cu", [], 1);
+    ("unsupported-method-barrier.cu", [], 1);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)

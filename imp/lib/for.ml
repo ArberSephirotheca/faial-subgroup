@@ -497,6 +497,7 @@ module Infer = struct
   let parse ?(has_continue = false) ~(body : Stmt.t) (loop : for_) : t option =
     let inc_incs, inc_stmt = parse_inc loop.inc in
     let body_incs = if has_continue then [] else parse_body_top_incs body in
+    let body_writes = writes body Variable.Map.empty in
     let writes = writes body (writes loop.inc Variable.Map.empty) in
     let written x = Variable.Map.mem x writes in
     let tagged : (Increment.t unop * bool) list =
@@ -511,6 +512,20 @@ module Infer = struct
           (* Try to find a range from this increment: *)
           match
             let* cond, loop_guard = parse_cond name loop.cond in
+            (* The range is the steps of [name]: a body that also writes it
+               otherwise ([if (i == 2) i = 20;], [if (c) i = n;]) skips or
+               repeats values. *)
+            let* () =
+              let in_body =
+                Variable.Map.find_opt name body_writes |> Option.value ~default:0
+              in
+              let stepped =
+                body_incs
+                |> List.filter (fun (i : Increment.t unop) -> Variable.equal i.var name)
+                |> List.length
+              in
+              if in_body > stepped then None else Some ()
+            in
             (* The bound is read in every iteration: one that the loop
                changes ([for (i = 0; i < m; i++) m -= 1;]) gives no range. *)
             let* () =

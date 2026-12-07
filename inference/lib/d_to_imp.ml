@@ -1102,6 +1102,69 @@ module Make (L : Logger) = struct
     (* The element a temporary was read from: D_lang reads a call's array
        argument [f(y[i])] into a temporary before the call. *)
     let read_sources : (Variable.t, D_lang.d_subscript) Hashtbl.t = Hashtbl.create 16 in
+    (* A store to an element: one per field when it is a record. *)
+    let store (target : D_lang.d_subscript) ~(payload : int option)
+        ~(guard : D_lang.Expr.t option) : Infer_stmt.t =
+      let path =
+        D_lang.subscript_path target
+        |> Field_path.map infer_expr
+        |> Field_path.set_location target.location
+      in
+      let array =
+        D_lang.subscript_name target |> Variable.set_location target.location
+      in
+      let index = List.map infer_expr (D_lang.subscript_index target) in
+      let guard = Option.map infer_expr guard in
+      let element =
+        peel_element (List.length target.index) (resolve target.ty)
+        |> Option.map resolve
+        |> Fun.flip Option.bind (aggregate ctx ~decomposed ~array)
+      in
+      match element with
+      | None -> Infer_stmt.Write { path; index; payload; guard }
+      | Some ty -> (
+          match expand_access ctx ~read:false ~array ~index ~guard ty with
+          | Some p -> p
+          | None -> Infer_stmt.Write { path; index; payload; guard })
+    in
+    (* A store to every field of the element, as the read of it reads
+       every field. *)
+    let element_store (source : D_lang.d_subscript) : Infer_stmt.t =
+      store source ~payload:None ~guard:None
+    in
+    (* The name the front end gives a local or a member of one, [x.in]
+       for [x.in], and the local the path starts at. *)
+    let rec value_path : D_lang.Expr.t -> Variable.t option = function
+      | Ident v -> Some v.name
+      | MemberExpr { base; name = field; ty } ->
+          Option.map (value_member ~field ~ty) (value_path base)
+      | _ -> None
+    in
+    let rec value_root : D_lang.Expr.t -> Variable.t option = function
+      | Ident v -> Some v.name
+      | MemberExpr { base; _ } -> value_root base
+      | _ -> None
+    in
+    (* What a call may write through [e]: the element a copy was read
+       from, all of it, or a local, unknown after the call with every
+       field it has. *)
+    let written_through (e : D_lang.Expr.t) : Infer_stmt.t list =
+      match value_root e with
+      | Some v when Hashtbl.mem read_sources v ->
+          [ element_store (Hashtbl.find read_sources v) ]
+      | Some _ -> (
+          match value_path e with
+          | None -> []
+          | Some x ->
+              let unknown (x : Variable.t) (ty : Ty.t) =
+                Infer_stmt.Assign { var = x; ty; data = Infer_exp.Unknown (Variable.name x) }
+              in
+              let ty = Context.resolve (D_lang.Expr.to_type e) ctx in
+              unknown x ty
+              :: (members_of_value ctx ty
+                 |> List.map (fun (field, fty) -> unknown (value_member ~field ~ty:fty x) fty)))
+      | None -> []
+    in
     (* A mutable reference parameter lets the callee store into its
        argument, and the inliner binds a copy. After the call, an argument
        read from an element is written (a store the callee may do, at the
@@ -1115,26 +1178,49 @@ module Make (L : Logger) = struct
           (List.map2
              (fun (ty : Ty.t option) (a : D_lang.Expr.t) ->
                match (ty, a) with
-               | Some ty, Ident v when Ty.is_reference ty && Ty.writes_through ty -> (
-                   match Hashtbl.find_opt read_sources v.name with
-                   | Some source ->
-                       [
-                         Infer_stmt.Write
-                           {
-                             path =
-                               D_lang.subscript_path source
-                               |> Field_path.map infer_expr
-                               |> Field_path.set_location source.location;
-                             index = List.map infer_expr (D_lang.subscript_index source);
-                             payload = None;
-                             guard = None;
-                           };
-                       ]
-                   | None ->
-                       let ty = Context.resolve (D_lang.Expr.to_type a) ctx in
-                       [ Infer_stmt.Assign { var = v.name; ty; data = Infer_exp.Unknown (Variable.name v.name) } ])
+               | Some ty, (Ident _ | MemberExpr _)
+                 when Ty.is_reference ty && Ty.writes_through ty ->
+                   written_through a
                | _ -> [])
              types args)
+    in
+    (* A method gets a copy of its object as [this]: unless the method is
+       const, [unsigned () const], the object, [r[0]] in [r[0].put(v)] or
+       [x] in [x.put(v)], is written after the call. *)
+    let method_writeback (func : D_lang.Expr.t) (s : D_lang.SignatureDB.Signature.t) :
+        Infer_stmt.t list =
+      let ty = Imp.Function_id.ty s.id in
+      let const =
+        match String.rindex_opt ty ')' with
+        | Some i ->
+            String.sub ty (i + 1) (String.length ty - i - 1)
+            |> String.split_on_char ' '
+            |> List.mem "const"
+        | None -> false
+      in
+      match func with
+      | MemberExpr { base; _ } when not const -> written_through base
+      | _ -> []
+    in
+    (* What a call writes through an address it takes, [sincosf(x, &s, &c)]
+       or [zero(&i)]: a local is unknown after it, an element a member of
+       which it takes is written. *)
+    let address_havoc (args : D_lang.Expr.t list) : Infer_stmt.t list =
+      let rec root : D_lang.Expr.t -> D_lang.Expr.t option = function
+        | Ident _ as e -> Some e
+        | MemberExpr { base; _ } -> root base
+        | _ -> None
+      in
+      List.concat_map
+        (function
+          | D_lang.Expr.UnaryOperator { opcode = "&"; child; _ } -> (
+              (* An array or a pointer is memory, not a value. *)
+              match root child with
+              | Some r when not (Ty.is_array_or_pointer (D_lang.Expr.to_type r)) ->
+                  written_through child
+              | _ -> [])
+          | _ -> [])
+        args
     in
     let infer_call ?(result = None) (func : D_lang.Expr.t)
         (args : D_lang.Expr.t list) : Infer_stmt.t =
@@ -1220,9 +1306,11 @@ module Make (L : Logger) = struct
                                   ~expand_vectors:s.expand_vectors a)
                               types args);
                      }
-                  :: reference_writebacks types args)
-              else Skip
-          | None -> Skip)
+                  :: (reference_writebacks types args
+                     @ (if List.length s.params = arg_count + 1 then method_writeback func s else [])
+                     @ address_havoc args))
+              else Infer_stmt.from_list (address_havoc args)
+          | None -> Infer_stmt.from_list (address_havoc args))
     in
 
     let switch_count = ref 0 in
@@ -1260,33 +1348,7 @@ module Make (L : Logger) = struct
          reference one of those returns is bound as a value rather than as
          the location it names. *)
       | SExpr (CXXOperatorCallExpr { func; args; _ }) -> infer_call func args
-      | WriteAccessStmt w ->
-          let path =
-            D_lang.subscript_path w.target
-            |> Field_path.map infer_expr
-            |> Field_path.set_location w.target.location
-          in
-          let array =
-            D_lang.subscript_name w.target
-            |> Variable.set_location w.target.location
-          in
-          let index = List.map infer_expr (D_lang.subscript_index w.target) in
-          let guard = Option.map infer_expr w.guard in
-          let element =
-            peel_element
-              (List.length w.target.index)
-              (resolve w.target.ty)
-            |> Option.map resolve
-            |> Fun.flip Option.bind (aggregate ctx ~decomposed ~array)
-          in
-          (match element with
-           | None ->
-               Infer_stmt.Write { path; index; payload = w.payload; guard }
-           | Some ty -> (
-               match expand_access ctx ~read:false ~array ~index ~guard ty with
-               | Some p -> p
-               | None ->
-                   Infer_stmt.Write { path; index; payload = w.payload; guard }))
+      | WriteAccessStmt w -> store w.target ~payload:w.payload ~guard:w.guard
       | ReadAccessStmt r ->
           Hashtbl.replace read_sources r.target r.source;
           let path =
@@ -1923,19 +1985,39 @@ module Make (L : Logger) = struct
                            | None -> (
                                match D_lang.Stmt.memory_reference k.code with
                                | Some l -> Some (unsupported "reference to memory" l)
+                               | None -> (
+                               match D_lang.Stmt.local_address k.code with
+                               | Some l -> Some (unsupported "pointer to a local" l)
+                               | None -> (
+                               match
+                                 D_lang.Stmt.copy_address
+                                   ~resolved:(fun func args ->
+                                     match Context.lookup_sig func (List.length args) ctx with
+                                     | Some s -> s.has_body
+                                     | None -> false)
+                                   k.code
+                               with
+                               | Some l -> Some (unsupported "pointer into a member of an element" l)
                                | None ->
-                                   (* A reference parameter that a function
-                                      with a barrier assigns: the store the
-                                      caller writes back after the call may
-                                      sit before the barrier. *)
+                                   (* A reference parameter, or the object
+                                      of a method, that a function with a
+                                      barrier assigns: the store the caller
+                                      writes back after the call may sit
+                                      before the barrier. *)
                                    if D_lang.Stmt.has_barrier k.code then
                                      k.params
                                      |> List.find_map (fun (p : C_lang.Param.t) ->
-                                            if Ty.is_reference p.ty_var.ty then
-                                              D_lang.Stmt.assigns p.ty_var.name k.code
-                                            else None)
-                                     |> Option.map (unsupported "store through a reference parameter before a barrier")
-                                   else None)))));
+                                            let what =
+                                              if Variable.equal p.ty_var.name C_lang.Parse_util.this_var
+                                              then Some "store to the object of a method with a barrier"
+                                              else if Ty.is_reference p.ty_var.ty
+                                              then Some "store through a reference parameter before a barrier"
+                                              else None
+                                            in
+                                            Option.bind what (fun what ->
+                                                D_lang.Stmt.assigns p.ty_var.name k.code
+                                                |> Option.map (unsupported what)))
+                                   else None)))))));
       } )
 
   let parse_program ?(policy = Opaque_call_policy.default)
