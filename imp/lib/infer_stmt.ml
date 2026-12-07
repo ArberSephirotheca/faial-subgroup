@@ -204,6 +204,36 @@ module Convert_assigns = struct
           env = Variable.Map.remove x a.env }
     | None -> a
 
+  (* A substituted value shares its subterms, but its tree, which later
+     passes walk, can double at each assignment (a hash's mixing steps).
+     An arm whose value passes this many nodes, the budget of
+     [Encode_assigns], is not converted. The count stops at the budget. *)
+  let max_nodes = 512
+
+  let too_large (e : IE.t) : bool =
+    let count = ref 0 in
+    let exception Stop in
+    let rec go (e : IE.t) : unit =
+      incr count;
+      if !count > max_nodes then raise Stop;
+      match e with
+      | NExp n -> go_n n
+      | BExp b -> go_b b
+      | Unknown _ -> ()
+    and go_n : IE.n -> unit = function
+      | Var _ | Num _ -> ()
+      | Unary (_, e) | Convert { arg = e; _ } -> go e
+      | Binary (_, e1, e2) -> go e1; go e2
+      | NCall (_, es) -> List.iter go es
+      | NIf (e1, e2, e3) -> go e1; go e2; go e3
+    and go_b : IE.b -> unit = function
+      | Bool _ -> ()
+      | NRel (_, e1, e2) | BRel (_, e1, e2) -> go e1; go e2
+      | BNot e | IsThreadUnif e -> go e
+      | Pred (_, es) -> List.iter go es
+    in
+    match go e with () -> false | exception Stop -> true
+
   let rec fold (a : arm) (s : t) : arm option =
     let ( let* ) = Option.bind in
     match s with
@@ -213,16 +243,21 @@ module Convert_assigns = struct
         fold a q
     | Assign { var; data; ty } ->
         let data = subst a.env data in
-        let assigned =
-          if Variable.Set.mem var a.local then a.assigned
-          else Variable.Map.add var ty a.assigned
-        in
-        Some { a with env = Variable.Map.add var data a.env; assigned }
+        if too_large data then None
+        else
+          let assigned =
+            if Variable.Set.mem var a.local then a.assigned
+            else Variable.Map.add var ty a.assigned
+          in
+          Some { a with env = Variable.Map.add var data a.env; assigned }
     | Decl { var; ty = _; init = Some e } ->
-        Some
-          { a with
-            env = Variable.Map.add var (subst a.env e) a.env;
-            local = Variable.Set.add var a.local }
+        let e = subst a.env e in
+        if too_large e then None
+        else
+          Some
+            { a with
+              env = Variable.Map.add var e a.env;
+              local = Variable.Set.add var a.local }
     | Decl { var; ty; init = None } ->
         Some
           (keep

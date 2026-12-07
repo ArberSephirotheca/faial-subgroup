@@ -188,7 +188,9 @@ as the step of `c` even when the body also set `c = 0`.
   name (a value read from memory at `gl_SubgroupID`, for example) is erased
   and can raise a false alarm.
 - A helper's value is exact when its returns sit in branches; after a
-  return in a loop it is unknown. A variable that a loop changes is
+  return in a loop it is unknown. A variable that a branch assigns is
+  unknown after the branch when its value there passes 512 expression
+  nodes (a hash's mixing steps). A variable that a loop changes is
   unknown in each iteration and after the loop, unless the loop has a
   known range and steps it on every iteration by an amount the loop does
   not change (`+=`, `-=`, or `*=`, `/=`, `<<=`, `>>=` by a literal). Such a
