@@ -389,12 +389,15 @@ let test_memory_verdict_decision_table () : unit =
 
 let uniformity_verdict_decision : Uniformity.verdict -> decision = function
   | Uniformity.Subgroup_uniformity_drf -> Proof
-  | Uniformity.Subgroup_uniformity_undefined_behavior -> Not_proof
+  | Uniformity.Subgroup_uniformity_undefined_behavior
+  | Uniformity.Subgroup_uniformity_partial_participation ->
+      Not_proof
 
 let all_uniformity_verdicts : Uniformity.verdict list =
   [
     Uniformity.Subgroup_uniformity_drf;
     Uniformity.Subgroup_uniformity_undefined_behavior;
+    Uniformity.Subgroup_uniformity_partial_participation;
   ]
 
 let all_memory_components : Uniformity.memory_component list =
@@ -409,12 +412,20 @@ let test_compose_needs_both_components () : unit =
             memory_component_decision memory = Proof
             && uniformity_verdict_decision subgroup = Proof
           in
+          let expected =
+            match (memory, subgroup) with
+            | _ when both -> Uniformity.Drf_full
+            | ( Uniformity.Memory_drf,
+                Uniformity.Subgroup_uniformity_partial_participation ) ->
+                Uniformity.Partial_participation
+            | _ -> Uniformity.Not_drf
+          in
           Alcotest.check full_verdict
             ("compose mem="
             ^ Uniformity.memory_component_to_string memory
             ^ " subgroup="
             ^ Uniformity.verdict_to_string subgroup)
-            (if both then Uniformity.Drf_full else Uniformity.Not_drf)
+            expected
             (Uniformity.compose memory subgroup))
         all_uniformity_verdicts)
     all_memory_components

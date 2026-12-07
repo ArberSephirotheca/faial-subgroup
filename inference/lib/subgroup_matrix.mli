@@ -21,16 +21,27 @@ module Site : sig
 end
 
 module Target_config : sig
-  type target = Cuda_like
+  type target = Cuda_like | Vulkan_like
   type subgroup_size
-  type thread_projection = { x : Variable.t; y : Variable.t; z : Variable.t }
+
+  type thread_projection = {
+    x : Variable.t;
+    y : Variable.t;
+    z : Variable.t;
+    builtin : Variable.t -> Variable.t;
+  }
 
   type cuda_lane_mapping =
     | Thread_idx_x_contiguous of { subgroup_size : subgroup_size }
     | Linear_thread_idx of { subgroup_size : subgroup_size }
 
   type cuda_config = { lane_mapping : cuda_lane_mapping }
-  type t = Cuda of cuda_config | Missing of { target : target }
+  type vulkan_config = { vulkan_subgroup_size : subgroup_size option }
+
+  type t =
+    | Cuda of cuda_config
+    | Vulkan of vulkan_config
+    | Missing of { target : target }
 
   type error =
     | Invalid_subgroup_size of int
@@ -44,14 +55,27 @@ module Target_config : sig
   val x_contiguous_matches_cuda : subgroup_size -> Dim3.t -> bool
   val cuda_for_block_dim : subgroup_size -> Dim3.t option -> t
   val missing_cuda : t
+  val vulkan : subgroup_size option -> t
+  val is_vulkan : t -> bool
+  val vulkan_subgroup_size : t -> subgroup_size option
+  val subgroup_id_var : Variable.t
+  val subgroup_lane_var : Variable.t
+  val subgroup_size_var : Variable.t
+  val num_subgroups_var : Variable.t
   val cuda_thread_idx : thread_projection
   val cuda_thread_idx_with_suffix : string -> thread_projection
+
+  val thread_idx_with_suffix :
+    keep:(Variable.t -> bool) -> string -> thread_projection
 
   val same_subgroup :
     t ->
     left:thread_projection ->
     right:thread_projection ->
     (Exp.bexp, error) result
+
+  val subgroup_facts :
+    t -> left:thread_projection -> right:thread_projection -> Exp.bexp option
 
   val cuda_subgroup_size : t -> subgroup_size option
   val x_contiguous : t -> bool

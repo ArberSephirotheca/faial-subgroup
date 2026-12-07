@@ -321,7 +321,8 @@ module Subgroup_event = struct
   let explicit_target_config (kernel : SM.Kernel.t) :
       (SM.Target_config.t, error) result =
     match kernel.target_config with
-    | SM.Target_config.Cuda _ -> Ok kernel.target_config
+    | SM.Target_config.Cuda _ | SM.Target_config.Vulkan _ ->
+        Ok kernel.target_config
     | SM.Target_config.Missing _ ->
         Error
           (Missing_explicit_target_config
@@ -684,6 +685,13 @@ module Subgroup_obligation = struct
   let thread_projection (task : Task.t) : SM.Target_config.thread_projection =
     SM.Target_config.cuda_thread_idx_with_suffix (task_suffix task)
 
+  (* A thread whose built-ins in [globals] keep their name, as
+     [project_nexp globals] leaves them. *)
+  let thread_projection_with_globals (globals : Variable.Set.t) (task : Task.t)
+      : SM.Target_config.thread_projection =
+    SM.Target_config.thread_idx_with_suffix ~keep:(var_is_global globals)
+      (task_suffix task)
+
   let same_subgroup_condition (config : SM.Target_config.t) :
       (Exp.bexp, error) result =
     SM.Target_config.same_subgroup config
@@ -691,12 +699,28 @@ module Subgroup_obligation = struct
       ~right:(thread_projection Task.Task2)
     |> Result.map_error (fun error -> Subgroup_config_error error)
 
-  let not_ordered_by_subgroup_condition (config : SM.Target_config.t)
-      (left : conditional_access) (right : conditional_access) :
-      (Exp.bexp, error) result =
+  (* [same_subgroup_condition] with the names of [globals] shared by both
+     threads; the same for CUDA, whose relation names thread indices only. *)
+  let same_subgroup_condition_with ~(globals : Variable.Set.t)
+      (config : SM.Target_config.t) : (Exp.bexp, error) result =
+    SM.Target_config.same_subgroup config
+      ~left:(thread_projection_with_globals globals Task.Task1)
+      ~right:(thread_projection_with_globals globals Task.Task2)
+    |> Result.map_error (fun error -> Subgroup_config_error error)
+
+  (* The target's facts about the subgroup built-ins of the two threads. *)
+  let subgroup_facts ~(globals : Variable.Set.t) (config : SM.Target_config.t)
+      : Exp.bexp option =
+    SM.Target_config.subgroup_facts config
+      ~left:(thread_projection_with_globals globals Task.Task1)
+      ~right:(thread_projection_with_globals globals Task.Task2)
+
+  let not_ordered_by_subgroup_condition ?(globals = Variable.Set.empty)
+      (config : SM.Target_config.t) (left : conditional_access)
+      (right : conditional_access) : (Exp.bexp, error) result =
     if Subgroup_phase_key.equal left.subgroup_phase right.subgroup_phase then
       Ok (Exp.Bool true)
-    else same_subgroup_condition config |> Result.map Exp.b_not
+    else same_subgroup_condition_with ~globals config |> Result.map Exp.b_not
 
   let conditional_access_of_memory (memory : Subgroup_event.memory) :
       conditional_access =
@@ -968,7 +992,10 @@ module Subgroup_obligation = struct
       invocation_domain_condition ?checked_block_dim ?block_dim ()
     in
     let* subgroup_condition =
-      not_ordered_by_subgroup_condition config left right
+      not_ordered_by_subgroup_condition ~globals config left right
+    in
+    let subgroup_facts =
+      subgroup_facts ~globals config |> Option.to_list
     in
     let instance task access condition site : Access_pair.instance =
       {
@@ -987,14 +1014,15 @@ module Subgroup_obligation = struct
     in
     Ok
       (Exp.b_and_ex
-         [
-           invocation_domain;
-           block_index_domain_condition;
-           left_precondition;
-           right_precondition;
-           conflict;
-           subgroup_condition;
-         ])
+         ([
+            invocation_domain;
+            block_index_domain_condition;
+            left_precondition;
+            right_precondition;
+            conflict;
+            subgroup_condition;
+          ]
+         @ subgroup_facts))
 
   let group_by_location (accesses : conditional_access list) :
       (string * conditional_access list) list =
@@ -1024,6 +1052,15 @@ module Subgroup_obligation = struct
       let id = !next_id in
       next_id := id + 1;
       Ok { id; phase_id; array_name; left; right; goal }
+    in
+    (* Two atomic operations of Vulkan invocations do not race. *)
+    let candidate_pairs accesses =
+      candidate_pairs accesses
+      |> List.filter (fun (left, right) ->
+          not
+            (SM.Target_config.is_vulkan config
+            && Access.Mode.is_atomic left.access.mode
+            && Access.Mode.is_atomic right.access.mode))
     in
     let obligations_for_phase (phase : workgroup_phase) =
       group_by_location phase.accesses
