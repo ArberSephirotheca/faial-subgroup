@@ -368,7 +368,11 @@ let n_bin o n1 n2 =
     | N_binary.RightShift s, _, _ -> n_right_shift s n1 n2
     | _, Num n1, Num n2 -> Num (N_binary.eval o n1 n2)
     | Plus _, _, _ -> n_plus n1 n2
-    | Minus _, _, _ -> n_minus n1 n2
+    (* [n_minus] builds a signed difference; an unsigned one wraps, so it
+       keeps its operator. *)
+    | Minus Unsigned, _, Num 0 -> n1
+    | Minus Unsigned, _, _ -> Binary (o, n1, n2)
+    | Minus Signed, _, _ -> n_minus n1 n2
     | Mult _, _, _ -> n_mult n1 n2
     | Div Signed, _, _ -> n_div n1 n2
     | Div Unsigned, _, _ -> n_udiv n1 n2

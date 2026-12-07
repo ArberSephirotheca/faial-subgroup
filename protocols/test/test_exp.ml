@@ -199,6 +199,19 @@ let test_bit_not () =
 
 let bit_not_tests = [ ("complement, not negation", `Quick, test_bit_not) ]
 
+(* An unsigned difference wraps at 2^32, as the solver encodes it, and
+   folding keeps it unsigned. *)
+let unsigned_minus_tests =
+  let x = Var (Variable.from_name "x") in
+  [
+    test_eval "0 -u 1 wraps" (Minus Unsigned) 0 1 4294967295;
+    test_eval "5 -u 3" (Minus Unsigned) 5 3 2;
+    test_eval "0 - 1 does not wrap" (Minus Signed) 0 1 (-1);
+    test_fold "x -u 1 stays unsigned" (Minus Unsigned) x (Num 1)
+      (Binary (Minus Unsigned, x, Num 1));
+    test_fold "x -u 0 is x" (Minus Unsigned) x (Num 0) x;
+  ]
+
 let all_tests =
   [
     ("bit not", bit_not_tests);
@@ -207,6 +220,7 @@ let all_tests =
     ("convert under substitution", subst_tests);
     ("shift folding", shift_tests);
     ("exact division", exact_div_tests);
+    ("unsigned minus", unsigned_minus_tests);
   ]
 
 (* Run the tests *)
