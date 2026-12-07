@@ -78,6 +78,17 @@ let ret_assert (b : Infer_exp.t) (v : Assert.Visibility.t) : Stmt.t =
   | Some b -> Assert (Assert.make b v)
   | None -> Skip
 
+(* Whether the body of a loop leaves an iteration early: a [break] or a
+   [continue] of that loop, not of a loop nested in it. *)
+let rec exits (s : t) : bool * bool =
+  match s with
+  | Break -> (true, false)
+  | Continue -> (false, true)
+  | Seq (p, q) | If (_, p, q) ->
+      let b1, c1 = exits p and b2, c2 = exits q in
+      (b1 || b2, c1 || c2)
+  | _ -> (false, false)
+
 let rec to_stmt : t -> Stmt.t =
   let open Infer_exp in
   function
@@ -134,15 +145,17 @@ let rec to_stmt : t -> Stmt.t =
          let q = to_stmt q in
          return (Stmt.if_ e p q))
   | While (e, s) ->
+      let has_break, has_continue = exits s in
       Infer_exp.unknowns
         (let* e = to_bexp e in
-         return (For.infer_while e (to_stmt s)))
+         return (For.infer_while ~has_break ~has_continue e (to_stmt s)))
   | DoWhile (e, s) -> Seq (to_stmt s, to_stmt (While (e, s)))
   | For { init; cond; inc; body } ->
+      let has_break, has_continue = exits body in
       Infer_exp.unknowns
         (let* cond = to_bexp cond in
          return
-           (For.to_stmt
+           (For.to_stmt ~has_break ~has_continue
               { init = to_stmt init; cond; inc = to_stmt inc }
               (to_stmt body)))
   | Call { result; id; args } ->

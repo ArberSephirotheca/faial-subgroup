@@ -159,7 +159,14 @@ helper's value from its final `return` even when an earlier `return` in a
 branch or loop could run first, on every route: `if (n > 3) return 0;
 return 1;` always gave 1, as did ExecuTorch's `safe_idx` its last component.
 PR #27 made one case of this visible: an early return in a loop, whose value
-had been unknown by accident.
+had been unknown by accident. Builds before PR #35 gave a wrong value to a
+variable that a loop steps by a fixed amount, on every route: the steps
+after a `continue` and the iterations after a `break` counted; a decreasing
+loop counted its iterations from the wrong end, so `for (i = 9; i >= 0; i--)
+c++;` left `c == 1`; after a loop that multiplies or divides its variable
+the stepped variable kept its value from before the loop; and `c = 10 - c`
+counted as `c -= 10`, `c += i` as a step by a constant `i`, and `c += 1`
+as the step of `c` even when the body also set `c = 0`.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
@@ -182,8 +189,12 @@ had been unknown by accident.
   and can raise a false alarm.
 - A helper's value is exact when its returns sit in branches; after a
   return in a loop it is unknown. A variable that a loop changes is
-  unknown in each iteration and after the loop. Both can raise false
-  alarms.
+  unknown in each iteration and after the loop, unless the loop has a
+  known range and steps it on every iteration by an amount the loop does
+  not change (`+=`, `-=`, or `*=`, `/=`, `<<=`, `>>=` by a literal). Such a
+  variable is unknown after a `break`. When the loop or the step multiplies
+  or divides, its values are listed for 64 iterations at most (fewer for a
+  large factor) and unknown past them. Both can raise false alarms.
 - A barrier inside a loop sends the memory check to the aligned loop
   protocol. That protocol orders a `__syncwarp` only when the call has no
   mask or a literal mask (a macro expands to one). With a named constant
