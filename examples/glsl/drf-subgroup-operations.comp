@@ -1,0 +1,43 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_shader_subgroup_quad : require
+// Every subgroup operation form, scalar and vector, of each element type, as
+// an operand, a statement, and a condition. Each invocation stores only to
+// its own elements, so the values do not matter.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Ints { uint u[]; };
+layout(set = 0, binding = 1) buffer Floats { vec4 v[]; };
+void main() {
+  uint t = gl_GlobalInvocationID.x;
+  uint a = subgroupAdd(t) + subgroupMul(t) + subgroupMin(t) + subgroupMax(t)
+         + subgroupAnd(t) + subgroupOr(t) + subgroupXor(t);
+  a += subgroupInclusiveAdd(t) + subgroupExclusiveMax(t) + subgroupInclusiveXor(t);
+  ivec2 iv = subgroupExclusiveAdd(ivec2(int(t), 1));
+  vec4 f = subgroupAdd(v[t]) + subgroupMax(v[t]) + subgroupInclusiveMul(v[t]);
+  f += subgroupBroadcast(v[t], 3u) + subgroupBroadcastFirst(v[t]);
+  f += subgroupShuffle(v[t], t % 4u) + subgroupShuffleXor(v[t], 1u);
+  f += subgroupShuffleUp(v[t], 1u) + subgroupShuffleDown(v[t], 2u);
+  f += subgroupClusteredAdd(v[t], 4u) + subgroupQuadBroadcast(v[t], 1u);
+  f += subgroupQuadSwapHorizontal(v[t]);
+  double d = subgroupMin(double(t));
+  uvec4 b = subgroupBallot(t < 5u);
+  uint c = subgroupBallotBitCount(b) + subgroupBallotExclusiveBitCount(b)
+         + subgroupBallotFindLSB(b);
+  bool all = subgroupAll(t < 3u) && subgroupAny(t > 7u) && subgroupAllEqual(t);
+  bvec2 bv = subgroupOr(bvec2(t < 2u, all));
+  subgroupAdd(t);
+  if (subgroupElect()) {
+    a += 1u;
+  }
+  if (subgroupAny(f.x > 0.0)) {
+    a += uint(d) + c + uint(iv.x) + (bv.y ? 1u : 0u);
+  }
+  u[t] = a;
+  v[t] = f;
+}

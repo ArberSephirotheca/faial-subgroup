@@ -33,7 +33,9 @@ let subgroup_is_safe (a : subgroup) : bool =
   | None -> (
       match subgroup_full_verdict a with
       | Subgroup_uniformity.Drf_full -> true
-      | Subgroup_uniformity.Not_drf -> false)
+      | Subgroup_uniformity.Not_drf | Subgroup_uniformity.Partial_participation
+        ->
+          false)
 
 let is_safe : t -> bool = function
   | Ordinary ordinary -> ordinary_is_safe ordinary

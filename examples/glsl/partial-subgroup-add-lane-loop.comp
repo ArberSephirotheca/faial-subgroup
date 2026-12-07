@@ -1,0 +1,15 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// Lane k runs k iterations, so in iteration 1 lane 0 has left the loop and
+// subgroupAdd sums over part of the subgroup: partial participation. Each
+// invocation stores only to its own element.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Data { uint data[]; };
+void main() {
+  uint acc = 0u;
+  for (uint k = 0u; k < gl_SubgroupInvocationID; k++) {
+    acc += subgroupAdd(k);
+  }
+  data[gl_GlobalInvocationID.x] = acc;
+}

@@ -103,7 +103,7 @@ let proves_control_uniform ?checked_block_dim ?block_dim
   in
   match
     ( invocation_domain_condition ?checked_block_dim ?block_dim (),
-      Memory.same_subgroup_condition target_config )
+      Memory.same_subgroup_condition_with ~globals target_config )
   with
   | Ok invocation_domain, Ok same_subgroup -> (
       let alias_facts =
@@ -114,7 +114,7 @@ let proves_control_uniform ?checked_block_dim ?block_dim
       let project task condition = Memory.project_bexp globals task condition in
       let goal =
         Exp.b_and_ex
-          [
+          ([
             project Task.Task1 precondition;
             project Task.Task2 precondition;
             project Task.Task1 alias_facts;
@@ -124,6 +124,7 @@ let proves_control_uniform ?checked_block_dim ?block_dim
             same_subgroup;
             disagreement_condition ~globals control;
           ]
+          @ Option.to_list (Memory.subgroup_facts ~globals target_config))
       in
       try Gen_z3.is_unsat ~timeout ~logic (Formula.make goal)
       with

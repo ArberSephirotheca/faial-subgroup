@@ -1,0 +1,9 @@
+#version 450
+// A member of a memory element whose struct has too many leaves to split:
+// every invocation stores to the member of element 0.
+layout(local_size_x = 64) in;
+struct Block { float d[128]; uint q; };
+layout(set = 0, binding = 0) buffer Data { Block blocks[]; };
+void main() {
+  blocks[0].q = gl_GlobalInvocationID.x;
+}

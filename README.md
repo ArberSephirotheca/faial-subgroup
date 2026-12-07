@@ -79,7 +79,8 @@ or `--all-dims`). `-D` and `-I` reach the GLSL preprocessor.
 two bugs found there and checks all of its compute shaders.
 
 Without `--subgroup-size`, the CLI uses upstream lowering. With the option,
-kernels that contain supported subgroup operations use the extension; ordinary
+kernels that contain supported subgroup operations use the extension (CUDA
+warps, or GLSL subgroups on the Vulkan target); ordinary
 kernels still use the original full-program pipeline, including device helpers.
 A result without the option is not a subgroup-participation proof.
 

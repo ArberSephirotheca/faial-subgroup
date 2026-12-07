@@ -1,0 +1,16 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+// subgroupShuffleXor(lane, 1) gives lane k the index k ^ 1, a permutation
+// of the lanes of a full subgroup, so the stores go to distinct elements.
+// The checker does not model a shuffle's value (nor does Vulkan promise a
+// full subgroup, where a missing lane would give an undefined index), so it
+// reports a race here: a false alarm when every subgroup is full.
+layout(local_size_x = 64) in;
+shared uint s[64];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint base = gl_SubgroupID * gl_SubgroupSize;
+  uint j = subgroupShuffleXor(gl_SubgroupInvocationID, 1u);
+  s[base + j] = gl_LocalInvocationID.x;
+}

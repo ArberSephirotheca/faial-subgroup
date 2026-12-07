@@ -228,6 +228,14 @@ let tests =
     ( "racy-subgroup-y-branch-syncwarp.cu",
       [ "--subgroup-size=32"; "--block-dim=[32,2]" ],
       0 );
+    (* A warp barrier under a uniform condition that can be false orders
+       nothing on the false side; the phases took it as always reached. *)
+    ( "racy-subgroup-conditional-syncwarp.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "drf-subgroup-conditional-syncwarp.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      0 );
     (* A data-race free example as long as the analysis understands typedefs. *)
     ("drf-typedef.cu", [], 0);
     (* The running example of CAV21 *)

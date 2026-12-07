@@ -39,9 +39,17 @@ module Site = struct
 end
 
 module Target_config = struct
-  type target = Cuda_like
+  type target = Cuda_like | Vulkan_like
   type subgroup_size = int
-  type thread_projection = { x : Variable.t; y : Variable.t; z : Variable.t }
+
+  (* One symbolic thread: its thread index, and [builtin], the name a
+     per-thread built-in (such as gl_SubgroupID) has in this thread. *)
+  type thread_projection = {
+    x : Variable.t;
+    y : Variable.t;
+    z : Variable.t;
+    builtin : Variable.t -> Variable.t;
+  }
 
   (* CUDA numbers the threads of a block by the linear id
        threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z)
@@ -58,13 +66,26 @@ module Target_config = struct
     | Linear_thread_idx of { subgroup_size : subgroup_size }
 
   type cuda_config = { lane_mapping : cuda_lane_mapping }
-  type t = Cuda of cuda_config | Missing of { target : target }
+
+  (* Vulkan leaves open which invocations of a workgroup form a subgroup:
+     two invocations of one workgroup are in one subgroup exactly when their
+     gl_SubgroupID is equal, and [subgroup_facts] states all that Vulkan
+     guarantees about the subgroup built-ins. The size is gl_SubgroupSize,
+     fixed to a value when one is given. *)
+  type vulkan_config = { vulkan_subgroup_size : subgroup_size option }
+
+  type t =
+    | Cuda of cuda_config
+    | Vulkan of vulkan_config
+    | Missing of { target : target }
 
   type error =
     | Invalid_subgroup_size of int
     | Unsupported_target_configuration of { target : target; reason : string }
 
-  let target_to_string : target -> string = function Cuda_like -> "cuda-like"
+  let target_to_string : target -> string = function
+    | Cuda_like -> "cuda-like"
+    | Vulkan_like -> "vulkan"
 
   let error_to_string : error -> string = function
     | Invalid_subgroup_size value ->
@@ -101,14 +122,41 @@ module Target_config = struct
 
   let missing_cuda : t = Missing { target = Cuda_like }
 
+  let vulkan (size : subgroup_size option) : t =
+    Vulkan { vulkan_subgroup_size = size }
+
+  let is_vulkan : t -> bool = function
+    | Vulkan _ -> true
+    | Cuda _ | Missing _ -> false
+
+  let vulkan_subgroup_size : t -> subgroup_size option = function
+    | Vulkan { vulkan_subgroup_size } -> vulkan_subgroup_size
+    | Cuda _ | Missing _ -> None
+
+  (* The GLSL built-ins, as the GLSL front end names them. *)
+  let subgroup_id_var : Variable.t = Variable.from_name "gl_SubgroupID"
+  let subgroup_lane_var : Variable.t = Variable.from_name "gl_SubgroupInvocationID"
+  let subgroup_size_var : Variable.t = Variable.from_name "gl_SubgroupSize"
+  let num_subgroups_var : Variable.t = Variable.from_name "gl_NumSubgroups"
+
   let cuda_thread_idx : thread_projection =
-    { x = Variable.tid_x; y = Variable.tid_y; z = Variable.tid_z }
+    { x = Variable.tid_x; y = Variable.tid_y; z = Variable.tid_z; builtin = Fun.id }
 
   let cuda_thread_idx_with_suffix (suffix : string) : thread_projection =
     {
       x = Variable.add_suffix suffix Variable.tid_x;
       y = Variable.add_suffix suffix Variable.tid_y;
       z = Variable.add_suffix suffix Variable.tid_z;
+      builtin = Variable.add_suffix suffix;
+    }
+
+  (* A thread whose built-ins in [keep] (names with one value in both
+     threads) keep their name. *)
+  let thread_idx_with_suffix ~(keep : Variable.t -> bool) (suffix : string) :
+      thread_projection =
+    {
+      (cuda_thread_idx_with_suffix suffix) with
+      builtin = (fun x -> if keep x then x else Variable.add_suffix suffix x);
     }
 
   let same_variable (left : Variable.t) (right : Variable.t) : Exp.bexp =
@@ -140,14 +188,77 @@ module Target_config = struct
           (Exp.n_div (linear left) (Exp.Num subgroup_size))
           (Exp.n_div (linear right) (Exp.Num subgroup_size))
 
+  let builtin (thread : thread_projection) (x : Variable.t) : Exp.nexp =
+    Exp.Var (thread.builtin x)
+
   let same_subgroup (config : t) ~(left : thread_projection)
       ~(right : thread_projection) : (Exp.bexp, error) result =
     match config with
     | Cuda config -> Ok (cuda_same_subgroup config ~left ~right)
+    | Vulkan _ ->
+        Ok
+          (Exp.n_eq (builtin left subgroup_id_var)
+             (builtin right subgroup_id_var))
     | Missing { target } ->
         Error
           (Unsupported_target_configuration
              { target; reason = "missing explicit subgroup lane mapping" })
+
+  (* What Vulkan guarantees about the subgroup built-ins of two distinct
+     invocations of one workgroup (G_to_w.subgroup_axiom states the same for
+     the ordinary route): a lane is below the subgroup size, a subgroup id is
+     below the number of subgroups, the invocations agree on that number, and
+     two invocations with one subgroup id see one subgroup size and have
+     different lanes. A given size fixes gl_SubgroupSize. None for CUDA,
+     whose lanes follow from the thread index. *)
+  let subgroup_facts (config : t) ~(left : thread_projection)
+      ~(right : thread_projection) : Exp.bexp option =
+    match config with
+    | Cuda _ | Missing _ -> None
+    | Vulkan { vulkan_subgroup_size } ->
+        let thread (t : thread_projection) =
+          let lane = builtin t subgroup_lane_var in
+          let size = builtin t subgroup_size_var in
+          let id = builtin t subgroup_id_var in
+          let count = builtin t num_subgroups_var in
+          [
+            Exp.n_ge lane (Exp.Num 0);
+            Exp.n_lt lane size;
+            Exp.n_ge id (Exp.Num 0);
+            Exp.n_lt id count;
+          ]
+          @
+          match vulkan_subgroup_size with
+          | Some n -> [ Exp.n_eq size (Exp.Num n) ]
+          | None -> []
+        in
+        let same_id =
+          Exp.n_eq (builtin left subgroup_id_var) (builtin right subgroup_id_var)
+        in
+        let distinct =
+          Exp.b_or_ex
+            [
+              Exp.n_neq (Exp.Var left.x) (Exp.Var right.x);
+              Exp.n_neq (Exp.Var left.y) (Exp.Var right.y);
+              Exp.n_neq (Exp.Var left.z) (Exp.Var right.z);
+            ]
+        in
+        Some
+          (Exp.b_and_ex
+             (thread left @ thread right
+             @ [
+                 Exp.n_eq
+                   (builtin left num_subgroups_var)
+                   (builtin right num_subgroups_var);
+                 Exp.b_impl same_id
+                   (Exp.n_eq
+                      (builtin left subgroup_size_var)
+                      (builtin right subgroup_size_var));
+                 Exp.b_impl (Exp.b_and same_id distinct)
+                   (Exp.n_neq
+                      (builtin left subgroup_lane_var)
+                      (builtin right subgroup_lane_var));
+               ]))
 
   let cuda_subgroup_size : t -> subgroup_size option = function
     | Cuda
@@ -157,11 +268,12 @@ module Target_config = struct
             | Linear_thread_idx { subgroup_size } );
         } ->
         Some subgroup_size
-    | Missing _ -> None
+    | Vulkan _ | Missing _ -> None
 
   let x_contiguous : t -> bool = function
     | Cuda { lane_mapping = Thread_idx_x_contiguous _ } -> true
-    | Cuda { lane_mapping = Linear_thread_idx _ } | Missing _ -> false
+    | Cuda { lane_mapping = Linear_thread_idx _ } | Vulkan _ | Missing _ ->
+        false
 
   let to_string : t -> string = function
     | Cuda { lane_mapping = Thread_idx_x_contiguous { subgroup_size } } ->
@@ -169,6 +281,10 @@ module Target_config = struct
           subgroup_size
     | Cuda { lane_mapping = Linear_thread_idx { subgroup_size } } ->
         Printf.sprintf "cuda-like(linear-thread-id(size=%d))" subgroup_size
+    | Vulkan { vulkan_subgroup_size = Some size } ->
+        Printf.sprintf "vulkan(gl_SubgroupID(size=%d))" size
+    | Vulkan { vulkan_subgroup_size = None } ->
+        "vulkan(gl_SubgroupID(size=gl_SubgroupSize))"
     | Missing { target } ->
         Printf.sprintf "%s(missing subgroup mapping)" (target_to_string target)
 end

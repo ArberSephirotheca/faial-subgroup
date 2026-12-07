@@ -1,0 +1,14 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+// subgroupShuffle from lane 0 gives every lane of a subgroup the same index,
+// so every lane stores its own id to one element.
+layout(local_size_x = 64) in;
+shared uint s[64];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint j = subgroupShuffle(gl_SubgroupInvocationID, 0u);
+  s[j] = gl_LocalInvocationID.x;
+  barrier();
+  data[gl_GlobalInvocationID.x] = s[gl_LocalInvocationID.x];
+}

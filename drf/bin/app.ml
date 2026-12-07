@@ -472,15 +472,85 @@ let kernel_of_routed ~rejected
                 subgroup.matrix_kernel.name);
           exit 2)
 
+(* A GLSL shader with --subgroup-size: an entry point that reaches a
+   subgroup barrier or collective takes the subgroup route on the Vulkan
+   target, whose subgroups are the invocations with one gl_SubgroupID and
+   [subgroup_size] the value of gl_SubgroupSize; any other entry point takes
+   the ordinary route. A subgroup kernel's protocol is its ordinary one,
+   which keeps each subgroup barrier as a warp barrier. *)
+let parse_glsl_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
+    ~infer_cond_bound ~ignore_asserts ~macros ~only_kernel ~rules
+    ~(subgroup_size : int) : parsed =
+  let glsl = Protocol_parser.Default.glsl_to_w ~macros ~includes filename in
+  let imp =
+    Protocol_parser.Default.glsl_w_to_imp ~block_dim ~grid_dim ~ignore_asserts
+      glsl
+  in
+  let proto =
+    Phase_timer.measure "inference" (fun () ->
+        Protocol_parser.Silent.proto_of_imp ~rules ~infer_cond_bound imp)
+  in
+  let size =
+    match SM.Target_config.subgroup_size subgroup_size with
+    | Ok size -> size
+    | Error error ->
+        Logger.Colors.error (fun () -> SM.Target_config.error_to_string error);
+        exit 2
+  in
+  let target_config = SM.Target_config.vulkan (Some size) in
+  match
+    W_subgroup_source.route_program ~target_config ?only_kernel glsl.program
+  with
+  | Error reason ->
+      Logger.Colors.error (fun () ->
+          "unsupported GLSL subgroup kernel: " ^ reason);
+      exit 2
+  | Ok routed ->
+      let kernels =
+        proto.kernels |> Protocols.Kernel.uniquify_names
+        |> List.map (fun k -> (Protocols.Kernel.name k, k))
+        |> StringMap.of_list
+      in
+      let protocol name =
+        match StringMap.find_opt name kernels with
+        | Some kernel -> Some kernel
+        | None
+          when List.exists
+                 (fun (r : Imp.Rejected_kernel.t) -> r.kernel = name)
+                 proto.rejected ->
+            None
+        | None ->
+            Logger.Colors.error (fun () ->
+                Printf.sprintf "GLSL kernel '%s' is missing its protocol" name);
+            exit 2
+      in
+      {
+        options = proto.options;
+        rejected = proto.rejected;
+        kernels =
+          routed
+          |> List.filter_map (function
+            | W_subgroup_source.Ordinary name ->
+                protocol name |> Option.map (fun k -> Ordinary_kernel k)
+            | W_subgroup_source.Subgroup subgroup ->
+                protocol subgroup.matrix_kernel.name
+                |> Option.map (fun loop_protocol ->
+                    Subgroup_kernel { subgroup; loop_protocol }));
+      }
+
 let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
     ~opaque_calls ~infer_cond_bound ~extra_files ~ignore_parsing_errors ~macros
     ~cu_to_json ~ignore_asserts ~assume_launch ~cbor ~only_kernel ~rules
     ~analysis_block_dim ~(subgroup_size : int) : parsed =
-  if String.ends_with ~suffix:".wgsl" filename
-     || Protocol_parser.Default.is_glsl filename then (
+  if String.ends_with ~suffix:".wgsl" filename then (
     Logger.Colors.error (fun () ->
-        "--subgroup-size is only supported for CUDA subgroup/matrix analysis.");
+        "--subgroup-size is only supported for CUDA and GLSL subgroup analysis.");
     exit 2);
+  if Protocol_parser.Default.is_glsl filename then
+    parse_glsl_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
+      ~infer_cond_bound ~ignore_asserts ~macros ~only_kernel ~rules
+      ~subgroup_size
+  else
   let includes = Cu_to_json.default_include_dirs () @ includes in
   let options, program, launch_wrappers =
     parse_cuda_program
@@ -986,6 +1056,35 @@ let run (a : t) : App_analysis.t list =
           check_ordinary_until options kernel rest
         else ordinary
   in
+  (* Names with one value in two threads of one GLSL subgroup. *)
+  let glsl_subgroup_uniform (kernel : Protocols.Kernel.t) : Variable.Set.t =
+    Params.to_set kernel.global_variables
+    |> Variable.Set.union Variable.bid_set
+    |> Variable.Set.union Variable.bdim_set
+    |> Variable.Set.union Variable.gdim_set
+    |> Variable.Set.union
+         (Variable.Set.of_list
+            (List.map Variable.from_name [ "gl_SubgroupID"; "gl_SubgroupSize"; "gl_NumSubgroups" ]))
+  in
+  (* A GLSL subgroup barrier orders the threads of one subgroup (equal
+     gl_SubgroupID): the same-subgroup pairs, with the barrier where the
+     whole subgroup reaches it, and the other pairs, without it. *)
+  let glsl_subgroup_split (kernel : Protocols.Kernel.t) :
+      (string * Memory_model.warp_pairs * Protocols.Kernel.t) list =
+    [
+      ( " pairs=same-subgroup",
+        Memory_model.Same_subgroup,
+        {
+          kernel with
+          code =
+            Code.erase_divergent_syncwarp (glsl_subgroup_uniform kernel)
+              kernel.code;
+        } );
+      ( " pairs=different-subgroup",
+        Memory_model.Different_subgroups,
+        { kernel with code = Code.erase_syncwarp kernel.code } );
+    ]
+  in
   (* Only a GLSL or WGSL subgroup barrier reaches the ordinary route as a
      warp barrier. It orders the threads of one subgroup: check the
      same-subgroup pairs with it as a barrier and the other pairs without
@@ -997,37 +1096,47 @@ let run (a : t) : App_analysis.t list =
         let options = { a with memory_model = { a.memory_model with warp_pairs } } in
         (check_ordinary_until options kernel a.archs).report
       in
-      (* Names with one value in two threads of one subgroup. *)
-      let uniform =
-        Params.to_set kernel.global_variables
-        |> Variable.Set.union Variable.bid_set
-        |> Variable.Set.union Variable.bdim_set
-        |> Variable.Set.union Variable.gdim_set
-        |> Variable.Set.union
-             (Variable.Set.of_list
-                (List.map Variable.from_name [ "gl_SubgroupID"; "gl_SubgroupSize"; "gl_NumSubgroups" ]))
+      let report =
+        glsl_subgroup_split kernel
+        |> List.concat_map (fun (_, warp_pairs, kernel) -> run warp_pairs kernel)
       in
-      let same =
-        run Memory_model.Same_subgroup
-          { kernel with code = Code.erase_divergent_syncwarp uniform kernel.code }
-      in
-      let other =
-        run Memory_model.Different_subgroups
-          { kernel with code = Code.erase_syncwarp kernel.code }
-      in
-      App_analysis.{ kernel; report = same @ other; vacuous = None }
+      App_analysis.{ kernel; report; vacuous = None }
   in
-  let loop_protocol_memory_outcome ~(config : Subgroup_solver.solver_config)
-      (kernel : Protocols.Kernel.t) : Subgroup_solver.memory_outcome =
+  let loop_protocol_memory_outcome ?(vulkan = false)
+      ~(config : Subgroup_solver.solver_config) (kernel : Protocols.Kernel.t) :
+      Subgroup_solver.memory_outcome =
     (* The subgroup result is a DRF judgment, so its loop-aligned fallback must
        not inherit the detector-only access filter. *)
     let complete_options = { a with only_true_data_races = false } in
+    (* On the Vulkan target the subgroup size is the given one. *)
+    let kernel =
+      match a.subgroup_size with
+      | Some size when vulkan ->
+          {
+            kernel with
+            pre =
+              Exp.b_and kernel.pre
+                (Exp.n_eq
+                   (Exp.Var SM.Target_config.subgroup_size_var)
+                   (Exp.Num size));
+          }
+      | Some _ | None -> kernel
+    in
     (* A full-mask [__syncwarp] orders the threads of one warp only. Check the
        same-warp pairs with it as a barrier and the other pairs without it;
        every pair of distinct threads falls in exactly one of the two runs. *)
     let without_syncwarp = { kernel with code = Code.erase_syncwarp kernel.code } in
     let runs =
       match a.subgroup_size with
+      | Some _ when vulkan && Code.has_syncwarp kernel.code ->
+          glsl_subgroup_split kernel
+          |> List.map (fun (tag, warp_pairs, kernel) ->
+              ( tag,
+                {
+                  complete_options with
+                  memory_model = { a.memory_model with warp_pairs };
+                },
+                kernel ))
       | Some size when Code.has_syncwarp kernel.code ->
           let pairs warp_pairs =
             {
@@ -1182,19 +1291,49 @@ let run (a : t) : App_analysis.t list =
       |> Subgroup_solver.solve_obligation_result ~config ~globals
            ?block_dim:a.block_dim ~kernel_name:kernel.name
     in
+    let vulkan = SM.Target_config.is_vulkan kernel.target_config in
+    (* The phases of the memory check are exact only for barriers that every
+       thread reaches once. A memory-ordering barrier under a condition (or
+       after a return) sends the memory check to the protocol, whose phase
+       analysis follows each side of a condition. The phases took a
+       [__syncwarp] under a uniform condition that can be false to order
+       the code around it ([if (c) __syncwarp();] with a parameter [c]), so
+       a race when [c] is false went unreported. *)
+    let conditional_barrier =
+      List.exists
+           (function
+             | SM.Stmt.Workgroup_barrier barrier | SM.Stmt.Subgroup_barrier barrier
+               ->
+                 SM.Barrier.orders_memory barrier.kind
+                 && List.exists
+                      (fun (control : Subgroup_source.site_control) ->
+                        control.site_id = SM.Site.id barrier.site
+                        && control.conditions <> [])
+                      subgroup.site_controls
+             | SM.Stmt.Subgroup_collective _ | SM.Stmt.Matrix_collective _ ->
+                 false)
+           kernel.body
+    in
     let memory =
-      if Subgroup_solver.is_repeated_site_boundary primary_memory then
+      if conditional_barrier then
+        loop_protocol_memory_outcome ~vulkan ~config routed.loop_protocol
+      else if Subgroup_solver.is_repeated_site_boundary primary_memory then
         let protocol =
-          loop_protocol_memory_outcome ~config routed.loop_protocol
+          loop_protocol_memory_outcome ~vulkan ~config routed.loop_protocol
         in
         Subgroup_solver.resolve_repeated_site_with_loop_protocol ~protocol
           primary_memory
       else if Subgroup_solver.memory_verdict primary_memory = Subgroup_solver.Memory_drf
-              && needs_complete_memory_check subgroup routed.loop_protocol then
+              && (vulkan || needs_complete_memory_check subgroup routed.loop_protocol)
+      then
         (* The source collector can omit memory-only helpers or name overlapping
            views separately. Retain its event checks and also require the complete
-           byte-aware protocol; it may conservatively lose warp-only ordering. *)
-        let protocol = loop_protocol_memory_outcome ~config routed.loop_protocol in
+           byte-aware protocol; it may conservatively lose warp-only ordering.
+           A Vulkan kernel always needs both: its extraction from W_lang is
+           newer than the protocol, so a pass needs the two to agree. *)
+        let protocol =
+          loop_protocol_memory_outcome ~vulkan ~config routed.loop_protocol
+        in
         Subgroup_solver.supplement_with_protocol ~protocol primary_memory
       else primary_memory
     in

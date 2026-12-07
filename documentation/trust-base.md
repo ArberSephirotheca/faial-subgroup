@@ -21,17 +21,25 @@ compares two threads of different blocks instead, over global memory only,
 and `--all-levels` does both. A DRF result says nothing about the pairs that
 its mode did not compare: by default, a race between blocks is not checked.
 
-With `--subgroup-size N`, kernels that contain supported warp or matrix
-operations take the subgroup route, and the report has three verdicts:
+With `--subgroup-size N`, CUDA kernels that contain supported warp or
+matrix operations, and GLSL entry points that reach a subgroup barrier or
+a subgroup collective (directly or through a helper), take the subgroup
+route, and the report has three verdicts:
 
 - `mem_drf`: no candidate pair of conflicting ordinary memory effects is
   reachable by two distinct symbolic threads in the same phase. Block
   barriers separate all threads of a block; warp barriers separate only
   threads of the same configured warp.
 - `subgroup_uniformity`: every warp and matrix operation site is reached
-  by the full warp.
+  by the full warp. A CUDA site that part of a warp reaches is
+  `undefined_behavior`; a GLSL site is `partial_participation` (see
+  "Subgroups in GLSL" below).
 - `drf_full`: passes only when both `mem_drf` and `subgroup_uniformity`
-  pass.
+  pass. With a memory pass and a GLSL site that part of a subgroup reaches,
+  it is `partial_participation`, which is not a pass (exit code 1).
+
+A GLSL kernel without subgroup barriers or collectives keeps the ordinary
+route under `--subgroup-size`; WGSL has no subgroup route.
 
 A pass holds only under the extracted events and the supplied launch facts.
 
@@ -84,6 +92,29 @@ turn a racy kernel into a pass.
   the threads of a workgroup agree on that number, and two threads of one
   workgroup with the same subgroup id see one subgroup size and have
   different lanes.
+- **Subgroups in GLSL.** On the subgroup route (`--subgroup-size N`) the
+  target is Vulkan's: two invocations of one workgroup are in one subgroup
+  exactly when their `gl_SubgroupID` is equal, with the facts above about
+  the built-ins and `gl_SubgroupSize == N`; nothing links a subgroup to the
+  thread index, so `gl_LocalInvocationID.x / N` is not a subgroup id.
+  `inference/lib/w_subgroup_source.ml` extracts the kernel from W_lang: it
+  inlines helpers and gives each local its value as an expression of the
+  inputs, an unknown where it cannot. A collective (reduction, scan, vote,
+  ballot, broadcast, shuffle, and the others as opaque collectives) and a
+  subgroup barrier act on the invocations that reach them, as the GLSL
+  subgroup extensions define. A site whose control is not proven uniform in
+  the subgroup, by name (block variables, kernel parameters, subgroup id,
+  size, and count, and values computed from them) or by the solver over the
+  facts above, is `partial_participation`: defined, but over part of the
+  subgroup, so likely a bug. Such a collective's result, every collective's
+  value for memory, and every gather's or scan's result are unknown; a
+  reduction, vote, or ballot that the whole subgroup reaches is uniform in
+  it. A subgroup barrier orders only invocations that both reach it. When a
+  memory-ordering barrier sits under a condition, after a return, or in a
+  loop, the memory check runs on the protocol instead, split by
+  `gl_SubgroupID` as without `--subgroup-size`; otherwise a memory pass
+  needs both the phase obligations and that protocol check to pass. Two
+  atomics do not race.
 - **The workgroup size.** A fixed GLSL `local_size` or WGSL
   `@workgroup_size` is the launch's block size unless `--block-dim` is given.
   A GLSL size given by specialization constants is chosen at pipeline
@@ -172,7 +203,12 @@ kept its value from before the loop after it (`int k = tid; for (; k < 64;
 k++) {}` left `k == tid`); if-conversion assigned the merged variables one
 after another, so a later merge read an earlier one's new value
 (`if (t < n) { n = n >> 2; c = 1; }` set `c` only where `t < n >> 2`); and
-PR #35 took `x >>= 1` of a negative `x` to round toward zero.
+PR #35 took `x >>= 1` of a negative `x` to round toward zero. On the CUDA
+subgroup route, builds before PR #39 took a memory-ordering barrier under a
+condition that is uniform in the warp but can be false to separate the
+phases before and after it: `if (c) __syncwarp();` with a parameter `c`
+hid a race on the side where `c` is false. Such a barrier now sends the
+memory check to the protocol, which follows each side.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
@@ -187,12 +223,24 @@ PR #35 took `x >>= 1` of a negative `x` to round toward zero.
   read through sampling counts at an unknown coordinate; both can raise
   false alarms. An `out` or `inout` argument is unknown after the call, and
   so is a private global that a helper uses; a helper sees an unknown
-  value in a private global that its caller set. The
-  subgroup route covers CUDA only: in GLSL a subgroup operation gives an
-  unknown value, and memory barriers order nothing. A subgroup barrier
-  under a condition that is uniform in each subgroup but mentions another
-  name (a value read from memory at `gl_SubgroupID`, for example) is erased
-  and can raise a false alarm.
+  value in a private global that its caller set. Every subgroup operation,
+  scalar or vector, of any element type, gives an unknown value (a new one
+  each time a collective runs), and memory barriers order nothing. A
+  subgroup barrier under a condition that is uniform in each subgroup but
+  mentions another name (a value read from memory at `gl_SubgroupID`, for
+  example) is erased and can raise a false alarm.
+- GLSL subgroup route: a collective's value never counts, so an index
+  computed from a shuffle raises a false alarm even when it permutes the
+  lanes of a full subgroup (Vulkan does not promise full subgroups). A
+  local that a loop changes is unknown in the loop, unless the loop's
+  continuing step adds an amount the loop does not change, and unknown
+  after it. A collective in an operand of `?:`, `&&`, or `||` counts as
+  reached wherever the whole expression is, since the front end evaluates
+  both operands; its partial participation can go unreported (its value is
+  still unknown, so no race is hidden). A loop with a `break` or `return`
+  under control not uniform in the subgroup makes every site in it
+  `partial_participation`. A switch, an image store statement, and an
+  invocation terminated in a helper are rejected with exit code 2.
 - A helper's value is exact when its returns sit in branches; after a
   return in a loop it is unknown. A variable that a branch assigns is
   unknown after the branch when its value there passes 512 expression

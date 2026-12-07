@@ -11,14 +11,22 @@ type violation_kind = Non_uniform_control
 let violation_kind_to_string : violation_kind -> string = function
   | Non_uniform_control -> "non_uniform_control"
 
-type outcome = Site_drf | Site_undefined_behavior of violation_kind
+(* A CUDA warp operation that part of a warp reaches is undefined. A Vulkan
+   (GLSL) subgroup operation acts on the invocations that reach it, so there
+   it is partial participation: defined, with a result that differs from the
+   full subgroup's, and likely a bug. *)
+type outcome =
+  | Site_drf
+  | Site_undefined_behavior of violation_kind
+  | Site_partial_participation of violation_kind
 
 type verdict =
   | Subgroup_uniformity_drf
   | Subgroup_uniformity_undefined_behavior
+  | Subgroup_uniformity_partial_participation
 
 type memory_component = Memory_drf | Memory_not_drf
-type full_verdict = Drf_full | Not_drf
+type full_verdict = Drf_full | Not_drf | Partial_participation
 
 type operation =
   | Op_subgroup_barrier
@@ -75,25 +83,33 @@ let site_result_proof_method (site : site_result) : proof_method option =
 
 let outcome_is_drf : outcome -> bool = function
   | Site_drf -> true
-  | Site_undefined_behavior _ -> false
+  | Site_undefined_behavior _ | Site_partial_participation _ -> false
 
 let verdict_is_drf : verdict -> bool = function
   | Subgroup_uniformity_drf -> true
-  | Subgroup_uniformity_undefined_behavior -> false
+  | Subgroup_uniformity_undefined_behavior
+  | Subgroup_uniformity_partial_participation ->
+      false
 
 let function_verdict (result : function_result) : verdict =
-  if List.for_all (fun site -> outcome_is_drf site.outcome) result.sites then
-    Subgroup_uniformity_drf
-  else Subgroup_uniformity_undefined_behavior
+  let has f = List.exists (fun site -> f site.outcome) result.sites in
+  if has (function Site_undefined_behavior _ -> true | _ -> false) then
+    Subgroup_uniformity_undefined_behavior
+  else if has (function Site_partial_participation _ -> true | _ -> false)
+  then Subgroup_uniformity_partial_participation
+  else Subgroup_uniformity_drf
 
 let compose (memory : memory_component) (subgroup : verdict) : full_verdict =
   match (memory, subgroup) with
   | Memory_drf, Subgroup_uniformity_drf -> Drf_full
   | Memory_not_drf, _ | _, Subgroup_uniformity_undefined_behavior -> Not_drf
+  | Memory_drf, Subgroup_uniformity_partial_participation ->
+      Partial_participation
 
 let verdict_to_string : verdict -> string = function
   | Subgroup_uniformity_drf -> "drf"
   | Subgroup_uniformity_undefined_behavior -> "undefined_behavior"
+  | Subgroup_uniformity_partial_participation -> "partial_participation"
 
 let memory_component_to_string : memory_component -> string = function
   | Memory_drf -> "drf"
@@ -102,6 +118,7 @@ let memory_component_to_string : memory_component -> string = function
 let full_verdict_to_string : full_verdict -> string = function
   | Drf_full -> "drf"
   | Not_drf -> "not_drf"
+  | Partial_participation -> "partial_participation"
 
 let operation_to_string : operation -> string = function
   | Op_subgroup_barrier -> "subgroup_barrier"
@@ -117,6 +134,8 @@ let outcome_to_string : outcome -> string = function
   | Site_drf -> "drf"
   | Site_undefined_behavior reason ->
       "ub(reason=" ^ violation_kind_to_string reason ^ ")"
+  | Site_partial_participation reason ->
+      "partial_participation(reason=" ^ violation_kind_to_string reason ^ ")"
 
 let site_result_to_string (site : site_result) : string =
   let proof =
@@ -232,6 +251,11 @@ let rec nexp_is_subgroup_uniform ~(config : SM.Target_config.t)
       Ok
         (is_known_subgroup_uniform_builtin x
         || is_explicit_uniform_var ~uniform_vars x)
+  | Binary (Div _, Var x, Num _)
+    when Variable.equal x Variable.tid_x && SM.Target_config.is_vulkan config
+    ->
+      (* Vulkan does not say which invocations share a subgroup. *)
+      Ok false
   | Binary (Div _, Var x, Num size) when Variable.equal x Variable.tid_x ->
       let* subgroup_size = require_subgroup_size config in
       Ok (SM.Target_config.x_contiguous config && Int.equal size subgroup_size)
@@ -316,6 +340,9 @@ let check_kernel ?(site_controls = []) ?(uniform_vars = Variable.Set.empty)
       else
         match semantic_prover with
         | Some prove when prove control -> (Site_drf, Some Semantic)
+        | (None | Some _) when SM.Target_config.is_vulkan kernel.target_config
+          ->
+            (Site_partial_participation Non_uniform_control, None)
         | None | Some _ -> (Site_undefined_behavior Non_uniform_control, None)
     in
     Ok
