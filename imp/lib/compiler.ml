@@ -37,6 +37,7 @@ let compile ?(rules = Idiom_rewrite.all) ?infer_cond_bound
     |> Scoped.Code.filter_locs array_set
        (* Remove unknown arrays *)
     |> Scoped.Code.bind_uniform_reads
+         ~shared:(Variable.MapSetUtil.map_to_set (Variable.Map.filter (fun _ m -> Memory.is_shared m) arrays))
     (* Inline local variable assignment and ensure variables are distinct*)
     |> Encode_assigns.from_scoped ?infer_cond_bound
          (ParameterList.to_set k.parameters)

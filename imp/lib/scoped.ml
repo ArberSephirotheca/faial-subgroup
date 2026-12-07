@@ -447,17 +447,23 @@ module Code = struct
      cannot express, since the count would have to advance per
      iteration, so its loads are left unbound. A cross-thread store with
      no barrier in between needs no version bump, since it races with
-     the read on its own. *)
-  let bind_uniform_reads : t -> t =
+     the read on its own. Each block has its own copy of a [shared] array,
+     so the symbol of a read from one also takes the block index: two
+     blocks that read the same cell can read different values. *)
+  let bind_uniform_reads ?(shared = Variable.Set.empty) : t -> t =
     let read_call (v : Version.t) (ty : Ty.t) (array : Variable.t)
         (index : Exp.nexp list) : Exp.nexp =
+      let block =
+        if Variable.Set.mem array shared then List.map (fun x -> Exp.Var x) Variable.bid_list
+        else []
+      in
       Exp.ReadResult
         {
           array;
           version = Version.get array v;
           ty = Ty.to_scalar ty;
           address = Ty.is_pointer ty;
-          args = index;
+          args = block @ index;
         }
     in
     let rec rewrite (looped : Variable.Set.t) (v : Version.t) :

@@ -134,7 +134,10 @@ s >>= 1)` never had `s == 3`, nor did a halving loop from `blockDim.x / 2`
 with 48 threads. Builds before PR #29 left no access for a member reached
 through an address computed from a name: a store or read of `(r + i)->a`,
 `(*r).a`, or `(&r[i])->a`. A store to a member of an address faial cannot
-name, `(c ? r : q)->a`, is now rejected (`unnamed-store-target`).
+name, `(c ? r : q)->a`, is now rejected (`unnamed-store-target`). Builds
+before PR #30 took a value loaded from a shared array to be the same in two
+blocks, so with `--grid-level` a race through an index that uses it, such as
+`y[blockIdx.x + s]`, went unreported.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
