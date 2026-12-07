@@ -1,0 +1,12 @@
+#version 450
+// A member of a memory element whose struct has too many leaves to split,
+// read and converted: each invocation reads its own element and stores to
+// its own output.
+layout(local_size_x = 64) in;
+struct Block { float d[128]; uint q; };
+layout(set = 0, binding = 0) readonly buffer In { Block blocks[]; };
+layout(set = 0, binding = 1) writeonly buffer Out { float o[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  o[i] = float(blocks[i].q) + blocks[i].d[3];
+}

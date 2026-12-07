@@ -163,6 +163,17 @@ let child_range (loc : Location.t) (t : G.Type.t) (k : int) : int * int * G.Type
   | [], None, [] when k = 0 -> (0, 1, t)  (* a scalar's own .x *)
   | _ -> unsupported loc "component of a scalar"
 
+(* The type of field, column, component, or element [k] of [t], which a
+   memory location needs even when [t] has too many leaves to split. *)
+let child_type (loc : Location.t) (t : G.Type.t) (k : int) : G.Type.t =
+  match (t.array, t.matrix, t.fields) with
+  | _ :: _, _, _ -> G.Type.element t
+  | [], Some (_, r), _ -> { (scalar_type t) with vector = r }
+  | [], None, _ :: _ -> (List.nth t.fields k).ty
+  | [], None, [] when t.vector > 1 -> scalar_type t
+  | [], None, [] when k = 0 -> t
+  | _ -> unsupported loc "component of a scalar"
+
 (* ---- Context ---- *)
 
 type global =
@@ -674,12 +685,11 @@ and select (loc : Location.t) (base : place) (bty : G.Type.t) (k : int) : place 
           match base with Local _ -> Local l' | _ -> Fixed l'))
   | Mems [ m ] ->
       if G.Type.is_array bty then Mems [ { m with indices = m.indices @ [ Literal (I32 k) ]; mty = G.Type.element bty } ]
-      else
-        let _, _, cty = child_range loc bty k in
-        Mems [ { m with mty = cty } ]
-  | Dyn cases ->
-      let offset, count, _ = child_range loc bty k in
-      Dyn (List.map (fun (cond, l) -> (cond, sub l offset count)) cases)
+      else Mems [ { m with mty = child_type loc bty k } ]
+  | Dyn cases -> (
+      match child_range loc bty k with
+      | exception Too_big -> unsupported loc "component of a large value"
+      | offset, count, _ -> Dyn (List.map (fun (cond, l) -> (cond, sub l offset count)) cases))
   | Opaque -> Opaque
   | Mems _ -> unsupported loc "component of a swizzle"
 

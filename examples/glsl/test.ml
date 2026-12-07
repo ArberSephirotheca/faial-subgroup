@@ -76,6 +76,9 @@ let tests =
     ("drf-private-global.comp", [], 0);
     (* A component of a memory element stands for the whole element. *)
     ("drf-shared-vec4-components.comp", [], 0);
+    (* So does a member of an element whose struct is too large to split. *)
+    ("drf-large-struct-member.comp", [], 0);
+    ("racy-large-struct-member.comp", [], 1);
     ("racy-shared-vec4-component.comp", [], 1);
     (* coopMatStore: one invocation of the subgroup stores each element, so
        a subgroup does not race with itself; tiles that overlap race. *)

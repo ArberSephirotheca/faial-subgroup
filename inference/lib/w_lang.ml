@@ -1243,6 +1243,11 @@ module Type = struct
           | None -> fun s -> { s with kind }
         in
         update_scalar update ty
+    | Struct _ | Array _ ->
+        (* The GLSL front end reads a member of a memory element as the
+           whole element (G_to_w), so a conversion of that read sees the
+           element's type; its value is a scalar. *)
+        scalar { kind; width = Option.value width ~default:4 }
     | _ ->
         failwith
           (Printf.sprintf "Type.cast(kind=%s, width=%s)"
