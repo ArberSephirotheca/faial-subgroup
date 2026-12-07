@@ -308,6 +308,36 @@ let tests =
        read a variable that an earlier merge had already changed. *)
     ("racy-if-merge-order.cu", [], 1);
     ("racy-if-merge-swap.cu", [], 1);
+    (* An unsigned difference converted to int is negative, and a sum
+       undoes its wrap: [int l = tid - 1;] is -1 for thread 0. *)
+    ("racy-unsigned-difference-to-int.cu", [ "--block-dim=3" ], 1);
+    ("racy-unsigned-difference-round-trip.cu", [ "--block-dim=3" ], 1);
+    (* A switch runs its cases under their conditions, with fall-through:
+       its cases ran one after another, and the first return gave the
+       value. A case that leaves before its end is rejected. *)
+    ("racy-switch-case-return.cu", [], 1);
+    ("racy-switch-case-assign.cu", [], 1);
+    ("racy-switch-fall-through.cu", [], 1);
+    ("drf-switch-fall-through.cu", [], 0);
+    ("unsupported-switch-conditional-break.cu", [], 1);
+    (* A bound that the loop changes gives no range: it was read once. *)
+    ("racy-loop-bound-changed.cu", [], 1);
+    (* A helper's [return;] ends the helper only: as a local assertion it
+       also guarded the caller's code after the call. *)
+    ("racy-helper-void-return.cu", [ "--block-dim=3" ], 1);
+    ("racy-helper-void-return-loop.cu", [ "--block-dim=3" ], 1);
+    ("drf-helper-void-return.cu", [], 0);
+    (* A store through a mutable reference parameter went to a copy: the
+       caller now writes the argument back after the call (an element is
+       written, a local is unknown). A local reference bound to memory is
+       rejected. *)
+    ("racy-reference-param-local.cu", [], 1);
+    ("racy-device-ref.cu", [], 1);
+    ("unsupported-reference-to-memory.cu", [], 1);
+    (* A const one reads the element once, at the declaration: the same
+       value unless a barrier lies between, which is rejected. *)
+    ("drf-const-reference-to-memory.cu", [], 0);
+    ("unsupported-const-reference-barrier.cu", [], 1);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)
@@ -431,8 +461,8 @@ let tests =
     ("racy-generic-lambda-two-types.cu", [], 1);
     (* The callee's parameter type decides how an argument binds, so a
      const reference binds the referent's value: [i] reaches [put] and
-     each thread writes a distinct cell. A mutable reference would stay
-     unsupported, which is what racy-device-ref.cu documents. *)
+     each thread writes a distinct cell. A mutable one is written back
+     after the call (racy-device-ref.cu). *)
     ("drf-const-ref-param.cu", [], 0);
     (* An array argument carries an additive offset, so the callee's
      [P[i]] resolves to [A[i + 1]] and threads stay disjoint. *)
@@ -1972,7 +2002,6 @@ let unsupported : Fpath.t list =
   [
     "drf-warp.cu";
     "racy-warp.cu";
-    "racy-device-ref.cu";
     (* example where assignment is used as an expression, rather
      than a statement *)
     "drf-assign-exp.cu";

@@ -128,8 +128,12 @@ turn a racy kernel into a pass.
   barrier. CUDA and GLSL make a block barrier that only part of the block
   reaches undefined, so a program that does this is outside the claim.
 - **Integer arithmetic.** Values are mathematical integers. A difference
-  of unsigned values wraps at 2^32, the width of CUDA's `unsigned`; any
-  other overflow (of a sum or a product, of a signed value, or of a 64-bit
+  of unsigned values wraps at 2^32, the width of CUDA's `unsigned`, and so
+  does a sum that contains such a difference (`threadIdx.x - 2 + 2`); such
+  a difference converted to `int` is the signed difference
+  (`(int)(threadIdx.x - 1)` is `-1` for thread 0), and a negative value
+  converted to `unsigned` wraps once. Any other overflow (of a sum or a
+  product, of a signed value, of a conversion to `int`, or of a 64-bit
   type) is taken not to happen. A race that needs such an overflow is
   outside the claim.
 - **Same-value stores.** Two stores of the same integer literal, also into
@@ -209,6 +213,21 @@ condition that is uniform in the warp but can be false to separate the
 phases before and after it: `if (c) __syncwarp();` with a parameter `c`
 hid a race on the side where `c` is false. Such a barrier now sends the
 memory check to the protocol, which follows each side.
+Builds before PR #40 had five more on the ordinary route: an unsigned
+difference converted to `int` stayed positive (`int l = threadIdx.x - 1;`
+was `2^32 - 1`, not `-1`, for thread 0) and a sum did not undo its wrap
+(`threadIdx.x - 2 + 2`); a CUDA switch whose cases end in `return` (or
+fall through) ran every case one after another, so a later assignment
+overwrote an earlier one and the first `return` gave the value; a loop
+bound that the body changes was read once (`for (i = 0; i < m; i++) m -=
+1;`); a `return;` in a helper became an assertion that also guarded the
+caller's code after the call; and a store through a C++ reference, a local
+`T &r = y[i];` or a reference parameter, went to a copy. After a call, an
+argument bound to a mutable reference parameter is now written back (an
+array element gets a store, a local becomes unknown); a mutable local
+reference bound to memory, a const one in a function with a barrier, and a
+reference parameter that a function with a barrier assigns, are rejected:
+the report names the kernel as unsupported.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

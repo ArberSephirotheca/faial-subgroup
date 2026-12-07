@@ -428,6 +428,7 @@ module Return_elim = struct
     let rec go : t list -> t = function
       | [] -> Skip
       | Return (Some e) :: _ -> Assign { var = result; data = e; ty = Ty.unknown }
+      | Return None :: _ -> Skip
       | If (c, p, q) :: rest when has_return p || has_return q ->
           If (c, go (flatten p @ rest), go (flatten q @ rest))
       | s :: _ when has_return s -> raise Unsupported
@@ -467,8 +468,41 @@ let rec attach_init (s : t) : t =
   | Seq _ -> from_list (go (Return_elim.flatten s))
   | s -> attach_init_one s
 
-let infer (s : t) : Stmt.t * Exp.nexp option =
+(* A [return] with no value in a helper. [to_stmt] makes
+   [if (c) return;] a local assertion, which guards the rest of the
+   sequence; the inliner splices a helper's body into its caller, so it
+   also guarded the caller's code after the call
+   ([void f(t) { if (t > 0) return; }] hid the caller's race). A helper's
+   returns in branches become branches over the code after them, as for a
+   value ([Return_elim]); a return that this cannot rewrite, in a loop, is
+   dropped, which only adds behaviors. A kernel keeps the assertion:
+   nothing follows its body. *)
+let rec drop_returns : t -> t = function
+  | Return None -> Skip
+  | Seq (p, q) -> Seq (drop_returns p, drop_returns q)
+  | If (c, p, q) -> If (c, drop_returns p, drop_returns q)
+  | While (c, p) -> While (c, drop_returns p)
+  | DoWhile (c, p) -> DoWhile (c, drop_returns p)
+  | For f -> For { f with body = drop_returns f.body }
+  | Foreach f -> Foreach { f with body = drop_returns f.body }
+  | s -> s
+
+let rec has_void_return : t -> bool = function
+  | Return None -> true
+  | Seq (p, q) | If (_, p, q) -> has_void_return p || has_void_return q
+  | While (_, p) | DoWhile (_, p) | Foreach { body = p; _ } -> has_void_return p
+  | For { body; _ } -> has_void_return body
+  | _ -> false
+
+let infer ?(helper = false) (s : t) : Stmt.t * Exp.nexp option =
   let s = attach_init s in
+  let s =
+    if helper && (not (returns_value s)) && has_void_return s then
+      match Return_elim.rewrite (Variable.from_name "@unused") s with
+      | s' -> s'
+      | exception Return_elim.Unsupported -> drop_returns s
+    else s
+  in
   let only_final =
     match last s with Return (Some _) -> not (returns_value (skip_last s)) | _ -> false
   in

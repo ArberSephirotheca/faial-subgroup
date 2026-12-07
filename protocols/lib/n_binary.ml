@@ -29,7 +29,12 @@ let eval : t -> int -> int -> int =
   | BitAnd -> ( land )
   | BitXOr -> ( lxor )
   | BitOr -> ( lor )
-  | Plus _ -> ( + )
+  | Plus Signed -> ( + )
+  (* As the solver encodes it: a sum of two 32-bit unsigned values wraps. *)
+  | Plus Unsigned ->
+      fun l r ->
+        let w = 1 lsl 32 in
+        if 0 <= l && l < w && 0 <= r && r < w && l + r >= w then l + r - w else l + r
   | Minus Signed -> ( - )
   (* As the solver encodes it: a difference of two 32-bit unsigned values
      wraps. *)
