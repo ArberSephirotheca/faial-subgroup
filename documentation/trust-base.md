@@ -16,6 +16,11 @@ differ inside a subgroup (one that mentions a name other than a kernel
 parameter, a block variable, or a subgroup id, size, or count) is erased,
 because Vulkan orders only the invocations that execute it.
 
+The ordinary check compares two threads of one block. `--grid-level`
+compares two threads of different blocks instead, over global memory only,
+and `--all-levels` does both. A DRF result says nothing about the pairs that
+its mode did not compare: by default, a race between blocks is not checked.
+
 With `--subgroup-size N`, kernels that contain supported warp or matrix
 operations take the subgroup route, and the report has three verdicts:
 
@@ -91,6 +96,15 @@ turn a racy kernel into a pass.
   threads that take the same side of each condition around a block
   barrier. CUDA and GLSL make a block barrier that only part of the block
   reaches undefined, so a program that does this is outside the claim.
+- **Integer arithmetic.** Values are mathematical integers. A difference
+  of unsigned values wraps at 2^32, the width of CUDA's `unsigned`; any
+  other overflow (of a sum or a product, of a signed value, or of a 64-bit
+  type) is taken not to happen. A race that needs such an overflow is
+  outside the claim.
+- **Same-value stores.** Two stores of the same integer literal, also into
+  a float element, are taken not to conflict, on every route; the CUDA and
+  Vulkan memory models still count them as a data race. A float literal
+  such as `1.0f` carries no value, so two such stores conflict.
 - **User-supplied facts.** `--block-dim`, `--grid-dim`, `--assume`,
   `--assume-launch`, and `--launch-contract` rows constrain the ordinary
   analysis. The subgroup analysis takes `--block-dim`, `--assume`,
