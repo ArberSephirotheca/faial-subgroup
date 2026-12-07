@@ -1,0 +1,14 @@
+#version 450
+// Racy for idx == 0: v.x is the same in every invocation.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint y[]; };
+layout(push_constant) uniform P { int idx; };
+uint safe_idx(uvec4 v, int i) {
+  if (i == 0) return v.x;
+  if (i == 1) return v.y;
+  return v.w;
+}
+void main() {
+  uvec4 v = uvec4(0u, 1u, 2u, gl_LocalInvocationID.x);
+  y[safe_idx(v, idx)] = gl_LocalInvocationID.x;
+}
