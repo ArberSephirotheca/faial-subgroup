@@ -278,6 +278,11 @@ let tests =
     ("racy-helper-early-return-if.cu", [], 1);
     ("racy-helper-early-return-loop.cu", [], 1);
     ("drf-helper-early-return.cu", [], 0);
+    (* Returns in branches give an exact value: the code after a return
+       runs only on the other paths. *)
+    ("drf-helper-return-chain.cu", [], 0);
+    ("drf-helper-return-if-else.cu", [], 0);
+    ("drf-helper-code-after-return.cu", [], 0);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
