@@ -249,6 +249,14 @@ let tests =
     ("racy-loop-assign-helper.cu", [], 1);
     ("drf-loop-assign.cu", [], 0);
     ("drf-loop-assign-helper.cu", [], 0);
+    (* A loop that multiplies or divides its variable takes the values from
+       its start, not the powers of the step: from 6, halving gives 6, 3,
+       1. A start that is a power of two still gives powers of two. *)
+    ("racy-halving-loop-from-6.cu", [], 1);
+    ("racy-doubling-loop-from-3.cu", [], 1);
+    ("racy-halving-loop-symbolic.cu", [], 1);
+    ("drf-halving-loop-pow2.cu", [], 0);
+    ("drf-bitonic-xor.cu", [ "--block-dim=256" ], 0);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
