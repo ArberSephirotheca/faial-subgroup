@@ -16,25 +16,24 @@ type error =
       next : Protocols.Exp.nexp;
     }
 
-type routed_kernel =
-  | Ordinary_source of D_lang.Kernel.t
-  | Subgroup_matrix of subgroup_kernel
+type ordinary_memory_kind = Subgroup_builder.ordinary_memory_kind =
+  | Ordinary_read
+  | Ordinary_write
+  | Ordinary_atomic
 
-and ordinary_memory_kind = Ordinary_read | Ordinary_write | Ordinary_atomic
-
-and ordinary_memory_site = {
+type ordinary_memory_site = Subgroup_builder.ordinary_memory_site = {
   id : int;
   source_order : int;
   label : string;
   location : Stage0.Location.t option;
 }
 
-and ordinary_memory_phase = {
+type ordinary_memory_phase = Subgroup_builder.ordinary_memory_phase = {
   workgroup : int;
   subgroup : Subgroup_matrix.Site.id list;
 }
 
-and ordinary_memory_effect = {
+type ordinary_memory_effect = Subgroup_builder.ordinary_memory_effect = {
   kind : ordinary_memory_kind;
   site : ordinary_memory_site;
   access : Protocols.Access.t;
@@ -44,7 +43,7 @@ and ordinary_memory_effect = {
   target_config : Subgroup_matrix.Target_config.t;
 }
 
-and site_control = {
+type site_control = Subgroup_builder.site_control = {
   site_id : Subgroup_matrix.Site.id;
   source_order : int;
   conditions : Protocols.Exp.bexp list;
@@ -53,7 +52,7 @@ and site_control = {
   numeric_aliases : Protocols.Exp.nexp Protocols.Variable.Map.t;
 }
 
-and subgroup_kernel = {
+type subgroup_kernel = Subgroup_builder.subgroup_kernel = {
   matrix_kernel : Subgroup_matrix.Kernel.t;
   site_controls : site_control list;
   uniform_vars : Protocols.Variable.Set.t;
@@ -62,6 +61,10 @@ and subgroup_kernel = {
   launch_precondition : Protocols.Exp.bexp;
   launch_dimensions : Protocols.Exp.nexp Protocols.Variable.Map.t;
 }
+
+type routed_kernel =
+  | Ordinary_source of D_lang.Kernel.t
+  | Subgroup_matrix of subgroup_kernel
 
 val error_to_string : error -> string
 val ordinary_memory_effect_to_string : ordinary_memory_effect -> string
