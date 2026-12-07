@@ -30,7 +30,13 @@ let eval : t -> int -> int -> int =
   | BitXOr -> ( lxor )
   | BitOr -> ( lor )
   | Plus _ -> ( + )
-  | Minus _ -> ( - )
+  | Minus Signed -> ( - )
+  (* As the solver encodes it: a difference of two 32-bit unsigned values
+     wraps. *)
+  | Minus Unsigned ->
+      fun l r ->
+        let w = 1 lsl 32 in
+        if 0 <= l && l < w && 0 <= r && r < w && l < r then l - r + w else l - r
   | Mult _ -> ( * )
   | Div _ -> ( / )
   | Mod _ -> Common.modulo

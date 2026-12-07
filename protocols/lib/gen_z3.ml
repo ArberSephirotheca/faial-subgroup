@@ -59,6 +59,8 @@ module type NUMERIC_OPS = sig
   val mk_uright_shift : binop
   val mk_plus : binop
   val mk_minus : binop
+  (* Unsigned subtraction wraps: [0 -u 1] is [2^32 - 1], not [-1]. *)
+  val mk_uminus : binop
   val mk_mult : binop
   val mk_div : binop
   val mk_udiv : binop
@@ -99,6 +101,15 @@ module ArithmeticOps : NUMERIC_OPS = struct
   let mk_uright_shift = missing ">>u"
   let mk_plus ctx n1 n2 = Arithmetic.mk_add ctx [ n1; n2 ]
   let mk_minus ctx n1 n2 = Arithmetic.mk_sub ctx [ n1; n2 ]
+
+  (* An unsigned operand is in [0, 2^32), so the difference wraps once at
+     most. The width is taken to be 32 bits, CUDA's [unsigned]: the
+     operator does not carry it. *)
+  let mk_uminus ctx n1 n2 =
+    let d = mk_minus ctx n1 n2 in
+    Boolean.mk_ite ctx (Arithmetic.mk_ge ctx n1 n2) d
+      (mk_plus ctx d (Arithmetic.Integer.mk_numeral_i ctx 4294967296))
+
   let mk_mult ctx n1 n2 = Arithmetic.mk_mul ctx [ n1; n2 ]
   let mk_div = Arithmetic.mk_div
   let mk_udiv = Arithmetic.mk_div
@@ -179,6 +190,7 @@ module BitVectorOps (W : WordSize) = struct
   let mk_right_shift = BitVector.mk_ashr
   let mk_uright_shift = BitVector.mk_lshr
   let mk_minus = BitVector.mk_sub
+  let mk_uminus = BitVector.mk_sub
   let mk_plus = BitVector.mk_add
   let mk_mult = BitVector.mk_mul
   let mk_div = BitVector.mk_sdiv
@@ -545,7 +557,8 @@ module CodeGen (N : NUMERIC_OPS) = struct
     | RightShift Signed -> N.mk_right_shift
     | RightShift Unsigned -> N.mk_uright_shift
     | Plus _ -> N.mk_plus
-    | Minus _ -> N.mk_minus
+    | Minus Signed -> N.mk_minus
+    | Minus Unsigned -> N.mk_uminus
     | Mult _ -> N.mk_mult
     | Div Signed -> N.mk_div
     | Div Unsigned -> N.mk_udiv
@@ -790,6 +803,7 @@ module SignedBitVectorOps (W : WordSize) = struct
   let mk_right_shift = BitVector.mk_ashr
   let mk_uright_shift = BitVector.mk_ashr
   let mk_minus = BitVector.mk_sub
+  let mk_uminus = BitVector.mk_sub
   let mk_plus = BitVector.mk_add
   let mk_mult = BitVector.mk_mul
   let mk_div = BitVector.mk_sdiv

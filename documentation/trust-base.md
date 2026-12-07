@@ -137,7 +137,10 @@ through an address computed from a name: a store or read of `(r + i)->a`,
 name, `(c ? r : q)->a`, is now rejected (`unnamed-store-target`). Builds
 before PR #30 took a value loaded from a shared array to be the same in two
 blocks, so with `--grid-level` a race through an index that uses it, such as
-`y[blockIdx.x + s]`, went unreported.
+`y[blockIdx.x + s]`, went unreported. Builds before PR #31 did not wrap an
+unsigned difference: with 1002 threads `threadIdx.x - 1 >= 1000` was false for
+thread 0, so a race between threads 0 and 1001 went unreported (and
+`threadIdx.x - 1 < 1` gave a false alarm).
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
