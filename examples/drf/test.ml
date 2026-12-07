@@ -372,12 +372,16 @@ let tests =
     ("racy-pointer-to-local-call.cu", [], 1);
     ("racy-pointer-to-local-record-call.cu", [], 1);
     ("drf-pointer-to-local-call.cu", [], 0);
-    (* A pointer to a local kept in a variable, or into the copy of an
-       element ([&r[0].a], [r[0].a] as an array, [&r[0].in]), is rejected:
-       a store through it went to nothing. So is a store to a reference
+    (* A pointer to a local kept in a variable that the code stores
+       through or copies, or a pointer into the copy of an element
+       ([&r[0].a], [r[0].a] as an array, [&r[0].in]), is rejected: a store
+       through it went to nothing. A read through a pointer to a local is
+       fine. So is a store to a reference
        parameter's member, or to a method's object, before a barrier: the
        write-back after the call would follow the barrier. *)
     ("unsupported-pointer-to-local.cu", [], 1);
+    ("unsupported-pointer-to-local-copy.cu", [], 1);
+    ("drf-pointer-to-local-read.cu", [], 0);
     ("unsupported-pointer-to-element-member.cu", [], 1);
     ("unsupported-pointer-to-member-array.cu", [], 1);
     ("unsupported-pointer-to-sub-struct.cu", [], 1);

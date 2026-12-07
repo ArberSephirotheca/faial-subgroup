@@ -798,12 +798,17 @@ module Stmt = struct
     | ForStmt { body; _ } -> has_barrier body
     | _ -> false
 
-  (* The address of a local, or of a member of one, kept in a pointer:
-     [unsigned *p = &i;] or [p = &x.a;]. A store through the pointer went
-     to nothing, and it may come at any later point, so the kernel is
-     rejected. A call that takes the address, [zero(&i)], leaves the local
-     unknown after it instead. *)
-  let local_address : t -> Location.t option =
+  (* A pointer to a local, or to a member of one, kept in a name:
+     [unsigned *p = &i;], [p = &x.a;], or the name the front end gives the
+     address in [(&x)[k]]. A store through it ([*p = 0;]) went to nothing,
+     and so may one through a copy of it or in a function it reaches
+     ([q = p], [f(p)]): the kernel is rejected. A read through it reads an
+     unknown value. A call that takes the address directly, [zero(&i)],
+     leaves the local unknown after it instead. *)
+  let local_address (code : t) : Location.t option =
+    let ( ||| ) (a : Location.t option) (b : unit -> Location.t option) =
+      match a with Some _ -> a | None -> b ()
+    in
     let rec local_base (e : Expr.t) : Location.t option =
       match e with
       | Ident v when Variable.kind (Decl_expr.name v) = ReadResult -> None
@@ -813,21 +818,119 @@ module Stmt = struct
       | MemberExpr { base; _ } -> local_base base
       | _ -> None
     in
-    let address : Expr.t -> Location.t option = function
+    let rec address : Expr.t -> Location.t option = function
       | UnaryOperator { opcode = "&"; child; _ } -> local_base child
+      | Convert { arg; _ } -> address arg
       | _ -> None
     in
-    let target (e : Expr.t) : Location.t option =
-      match address e with
-      | Some l -> Some l
-      | None ->
-          Expr.find_map
-            (function
-              | Expr.BinaryOperator { opcode = "="; rhs; _ } -> address rhs
-              | _ -> None)
-            e
+    (* Every statement, a loop's init too. *)
+    let rec stmts (s : t) : t list =
+      match s with
+      | Seq (a, b) -> stmts a @ stmts b
+      | IfStmt { then_stmt; else_stmt; _ } -> (s :: stmts then_stmt) @ stmts else_stmt
+      | WhileStmt { body; _ } | DoStmt { body; _ } | SwitchStmt { body; _ }
+      | DefaultStmt body | CaseStmt { body; _ } | LambdaDecl { body; _ } ->
+          s :: stmts body
+      | ForStmt f ->
+          (match f.init with
+           | Some (Decls ds) -> [ DeclStmt ds ]
+           | Some (Expr e) -> [ SExpr e ]
+           | None -> [])
+          @ (s :: stmts f.inc)
+          @ stmts f.body
+      | s -> [ s ]
     in
-    find_target target
+    let all = stmts code in
+    (* The names that hold an address, and an address put anywhere else,
+       [s.p = &i], which is rejected at once. *)
+    let assigned (e : Expr.t) : (Variable.t * Location.t) list * Location.t option =
+      let found = ref [] and escaped = ref None in
+      ignore
+        (Expr.find_map
+           (function
+             | Expr.BinaryOperator { opcode = "="; lhs; rhs; _ } -> (
+                 match (lhs, address rhs) with
+                 | Ident p, Some l -> found := (Decl_expr.name p, l) :: !found; None
+                 | _, Some l -> escaped := Some l; Some ()
+                 | _, None -> None)
+             | _ -> None)
+           e);
+      (!found, !escaped)
+    in
+    let holders, escaped =
+      List.fold_left
+        (fun (hs, esc) (st : t) ->
+          let from_exprs es acc =
+            List.fold_left
+              (fun (hs, esc) e ->
+                let h, x = assigned e in
+                (h @ hs, match esc with Some _ -> esc | None -> x))
+              acc es
+          in
+          match st with
+          | DeclStmt ds ->
+              let hs =
+                List.filter_map
+                  (fun (d : Decl.t) ->
+                    match d.init with
+                    | Some (IExpr e) -> Option.map (fun l -> (d.var, l)) (address e)
+                    | _ -> None)
+                  ds
+                @ hs
+              in
+              from_exprs
+                (List.filter_map
+                   (fun (d : Decl.t) -> match d.init with Some (IExpr e) -> Some e | _ -> None)
+                   ds)
+                (hs, esc)
+          | SExpr e | ReturnStmt (Some e) -> from_exprs [ e ] (hs, esc)
+          | IfStmt { cond; _ } | WhileStmt { cond; _ } | DoStmt { cond; _ }
+          | SwitchStmt { cond; _ } ->
+              from_exprs [ cond ] (hs, esc)
+          | ForStmt { cond = Some e; _ } -> from_exprs [ e ] (hs, esc)
+          | _ -> (hs, esc))
+        ([], None) all
+    in
+    let holder (x : Variable.t) : Location.t option =
+      List.find_map (fun (p, l) -> if Variable.equal p x then Some l else None) holders
+    in
+    let through (a : d_subscript) = holder (Field_path.base a.path) in
+    escaped
+    ||| fun () ->
+    (* A store or an atomic through a holder. *)
+    List.find_map
+      (function
+        | WriteAccessStmt w -> through w.target
+        | AtomicAccessStmt a -> through a.source
+        | _ -> None)
+      all
+    ||| fun () ->
+    (* A store through a holder that stayed an expression ([p->x = v]),
+       or any use other than a read through it ([p->x], [*p]): a copy, an
+       argument, a return. Assigning the holder itself is fine. *)
+    let rec through_holder : Expr.t -> Location.t option = function
+      | Expr.Ident v -> holder (Decl_expr.name v)
+      | MemberExpr { base; _ } | UnaryOperator { opcode = "*"; child = base; _ } ->
+          through_holder base
+      | _ -> None
+    in
+    let rec use (e : Expr.t) : Location.t option =
+      match e with
+      | BinaryOperator { opcode; lhs; rhs; _ }
+        when List.mem opcode [ "="; "+="; "-="; "*="; "/="; "%="; "<<="; ">>="; "&="; "|="; "^=" ] -> (
+          match lhs with
+          | Ident _ -> use rhs
+          | _ -> through_holder lhs ||| fun () -> use lhs ||| fun () -> use rhs)
+      | UnaryOperator { opcode = "++" | "--"; child; _ } ->
+          through_holder child ||| fun () -> use child
+      | UnaryOperator { opcode = "&"; child; _ } -> through_holder child ||| fun () -> use child
+      | MemberExpr { base = Ident v; _ } | UnaryOperator { opcode = "*"; child = Ident v; _ }
+        when Option.is_some (holder (Decl_expr.name v)) ->
+          None
+      | Ident v -> holder (Decl_expr.name v)
+      | e -> List.find_map use (Expr.children e)
+    in
+    find_target use code
 
   (* A pointer into the copy of an element. A member of an element is read
      by copying the element into a local first, so [&r[0].a], a member

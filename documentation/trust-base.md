@@ -244,10 +244,11 @@ method called on an element (`r[0].put(v)`, also on a member of one), a
 method called through a pointer (`r->put(v)` was dropped), a method on a
 local, and a function that takes the address of a local (`zero(&i)`). After
 the call, the element is now written (unless the method is const) and the
-local is unknown. A pointer kept in a variable to a local, or into an
-element's member (`unsigned *p = &r[0].a;`, a member array, a sub-struct),
-and a store to a reference parameter's member or to a method's object in a
-function with a barrier, are rejected.
+local is unknown. A pointer to a local kept in a variable that the code
+stores through or copies (a read through it gives an unknown value), a
+pointer into an element's member (`unsigned *p = &r[0].a;`, a member
+array, a sub-struct), and a store to a reference parameter's member or to
+a method's object in a function with a barrier, are rejected.
 One is still open on the CUDA routes: a postfix `++` or `--` whose value is
 used (`y[i--]`, `while (i-- > 0)`) gives the new value, not the old one,
 because `cu-to-json` does not say which form it is. A race through that
