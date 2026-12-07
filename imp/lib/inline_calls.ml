@@ -147,6 +147,10 @@ module Inline = struct
       else (x, s)
     in
     k.code
+    (* As in [Compiler.compile]: an assignment in a loop of the callee
+       makes the variable unknown after the loop, matched by name before
+       [vars_distinct] renames the assignment. *)
+    |> Scoped.Code.fix_assigns
     |> Scoped.Code.vars_distinct ~vars
     (* The result names what the callee returned, which is written in the
        callee's own terms, so it has to sit where the parameter bindings

@@ -124,7 +124,10 @@ after its last assignment, on every route: with `int r = g; r = 0;
 return r;` a race through the returned index went unreported. The GLSL
 front end of PRs #17 and #19 kept the caller's copy of a private global
 across a call to a helper that changed it, so a race through that global
-went unreported.
+went unreported. Builds before PR #27 (2026-12-06) lost an assignment made in
+a loop, also in an inlined helper, on every route: the code after the loop
+read the variable's value from before the loop (`c = 0; for (..) c = i;
+if (c > 2) y[0] = t;` was DRF).
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

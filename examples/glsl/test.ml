@@ -55,6 +55,8 @@ let tests =
     (* A run-time index into a run-time-chosen element. *)
     ("drf-nested-runtime-index.comp", [], 0);
     ("racy-nested-runtime-index.comp", [], 1);
+    (* A variable assigned in a loop is unknown after the loop. *)
+    ("racy-loop-assign.comp", [], 1);
     (* An out argument is unknown after the call. *)
     ("racy-out-parameter.comp", [], 1);
     (* So is a private global that a helper uses. *)

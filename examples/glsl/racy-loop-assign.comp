@@ -1,0 +1,10 @@
+#version 450
+// After the loop c = n - 1, so for n >= 4 every invocation writes y[0].
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint y[]; };
+layout(push_constant) uniform P { int n; };
+void main() {
+  int c = 0;
+  for (int i = 0; i < n; i++) c = i;
+  if (c > 2) y[0] = gl_LocalInvocationID.x;
+}
