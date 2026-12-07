@@ -110,6 +110,32 @@ let pow ~base (n : nexp) : bexp =
   in
   pows 0 |> eq_nums n
 
+(* The values of a loop that multiplies ([Increase]) or divides ([Decrease])
+   its variable by [base] at each step, from [start]: start * base^k or
+   start / base^k for k >= 0, while base^k fits in 32 bits. A power of
+   [base] is exact only when [start] is one: from 6, halving gives 6, 3, 1,
+   not 4, 2, 1. Each value is its own disjunct, so no fresh variable is
+   needed, which the two threads of a race query would share. *)
+let chain ~base ~(dir : direction) ~(start : nexp) (x : nexp) : bexp =
+  let ub = 0xFFFFFFFF in
+  let rec powers (p : int) : int list =
+    if p > ub / base then [ p ] else p :: powers (p * base)
+  in
+  let ps = powers 1 in
+  match n_eval_res start with
+  | Ok s ->
+      let values =
+        match dir with
+        | Increase -> List.filter_map (fun p -> if abs s <= ub / p then Some (s * p) else None) ps
+        | Decrease -> List.sort_uniq compare (List.map (fun p -> s / p) ps)
+      in
+      eq_nums x values
+  | Error _ ->
+      ps
+      |> List.map (fun p ->
+             n_eq x (match dir with Increase -> n_mult start (Num p) | Decrease -> n_div start (Num p)))
+      |> b_or_ex
+
 (* The constraint a declared type imposes on the variable it declares. A
    type with no writable end imposes nothing, which leaves the variable to
    whatever its enclosing range or condition says about it. *)
@@ -141,7 +167,8 @@ let to_bexp (r : t) : bexp =
           (* n > 0 *)
           n_gt n (Num 0);
         ]
-    | Mult (Num base) -> [ pow ~base x; (* base > 1 *) n_gt (Num base) (Num 1) ]
+    | Mult (Num base) when base > 1 ->
+        [ chain ~base ~dir:r.dir ~start:(match r.dir with Increase -> lb | Decrease -> ub) x ]
     | Mult e ->
         prerr_endline ("range_to_cond: unsupported range: " ^ Exp.n_to_string e);
         [ (* Ensure that the step is positive *) n_gt e (Num 1) ])

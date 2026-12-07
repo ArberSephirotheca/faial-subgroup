@@ -127,7 +127,11 @@ across a call to a helper that changed it, so a race through that global
 went unreported. Builds before PR #27 (2026-12-06) lost an assignment made in
 a loop, also in an inlined helper, on every route: the code after the loop
 read the variable's value from before the loop (`c = 0; for (..) c = i;
-if (c > 2) y[0] = t;` was DRF).
+if (c > 2) y[0] = t;` was DRF). Builds before PR #28 took the values of a
+loop that multiplies or divides its variable to be the powers of the step,
+so a loop from a start that is not one missed values: `for (s = 6; s > 0;
+s >>= 1)` never had `s == 3`, nor did a halving loop from `blockDim.x / 2`
+with 48 threads.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
