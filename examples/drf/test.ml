@@ -257,6 +257,31 @@ let tests =
     ("racy-halving-loop-symbolic.cu", [], 1);
     ("drf-halving-loop-pow2.cu", [], 0);
     ("drf-bitonic-xor.cu", [ "--block-dim=256" ], 0);
+    (* A variable that a loop steps by a fixed amount. Its value was wrong
+       after [continue] or [break], in and after a decreasing loop, and
+       after a multiplicative one, and [c = 10 - c], [c += i], and a step
+       of a variable that the body also sets counted as steps: these races
+       went unreported. *)
+    ("racy-loop-carried-continue.cu", [], 1);
+    ("racy-loop-carried-break.cu", [], 1);
+    ("racy-loop-carried-decreasing.cu", [], 1);
+    ("racy-loop-carried-decreasing-after.cu", [], 1);
+    ("racy-loop-carried-halving-after.cu", [], 1);
+    ("racy-loop-carried-swapped-minus.cu", [], 1);
+    ("racy-loop-carried-loop-var-step.cu", [], 1);
+    ("racy-loop-carried-reset.cu", [], 1);
+    (* Its value in each iteration and after the loop: a closed form for
+       a sum, a function listed by iteration otherwise (the stride of a
+       scan, which was unknown). *)
+    ("drf-loop-carried-affine.cu", [ "--block-dim=64" ], 0);
+    ("drf-loop-carried-value-after.cu", [ "--block-dim=64" ], 0);
+    ("drf-scan-stride.cu", [], 0);
+    ("drf-scan-stride-barrier-end.cu", [], 0);
+    ("drf-scan-stride-inc-slot.cu", [], 0);
+    ("drf-downsweep-stride.cu", [ "--block-dim=64" ], 0);
+    ("racy-scan-stride-overlap.cu", [ "--block-dim=64" ], 1);
+    ("racy-scan-stride-inc-slot.cu", [ "--block-dim=64" ], 1);
+    ("racy-downsweep-stride-overlap.cu", [ "--block-dim=64" ], 1);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)

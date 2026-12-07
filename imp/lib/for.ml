@@ -73,64 +73,195 @@ module Infer = struct
     post_body : Stmt.t;
   }
 
-  let extract_incs (r : Range.t) (l : Increment.t unop list) : Stmt.t =
-    let l : Decl.t list =
-      match r.step with
-      | Plus step ->
-          l
-          |> List.map (fun i ->
-              let open Increment in
-              match i.op with
-              | Plus | Minus ->
-                  let iters =
-                    Exp.n_div (Exp.n_minus (Var r.var) r.lower_bound) step
-                  in
-                  let d =
-                    (* i = i.inc * ((r.var - r.init) / r.inc) + i.init *)
-                    let i_inc =
-                      if i.op = Plus then i.arg else Exp.n_uminus i.arg
-                    in
-                    Decl.set i.var
-                      (Exp.n_plus (Exp.n_mult i_inc iters) (Var i.var))
-                  in
-                  d
-              | _ -> Decl.unset i.var)
-      | Mult _ -> l |> List.map (fun i -> Decl.unset i.var)
+  (* [base^k], or None when it passes [max_int]. *)
+  let power (base : int) (k : int) : int option =
+    let rec go acc k =
+      if k = 0 then Some acc
+      else if base <= 0 || acc > max_int / base then None
+      else go (acc * base) (k - 1)
     in
-    l |> List.map Stmt.decl |> Stmt.from_list
+    go 1 k
 
-  (** Final-value replacement for harvested affine increments: emit a
-      post-[For] [Assign] of each variable's exit value so subsequent
-      sequential code sees [i.var = i.var + i_inc * trip_count] via
-      the substitution encoder (the standard SCEV /
-      IndVarSimplify-style last-value substitution). Only fires when
-      the loop's [step] is [Plus] and a closed-form trip count is
-      computable via [Range.last]; otherwise the post-loop value is
-      left unconstrained (matching the pre-existing behaviour for
-      non-additive cases). *)
-  let post_for_assigns (r : Range.t) (l : Increment.t unop list) : Stmt.t =
+  (* Whether the value of [i.var] after [k] iterations has a closed form:
+     an addition of an argument the loop does not change, or a product,
+     quotient, or shift by a literal. *)
+  let closed_form_op (i : Increment.t unop) : bool =
+    match (i.op, i.arg) with
+    | (Plus | Minus), _ -> true
+    | (Mult | Div), Num m -> m >= 2
+    | (LeftShift | RightShift), Num s -> 0 <= s && s <= 30
+    | _ -> false
+
+  (* The value of [i.var] after [k] iterations, from [x0]. *)
+  let after_k (i : Increment.t unop) (x0 : Exp.nexp) (k : int) : Exp.nexp option =
+    let open Increment in
+    match (i.op, i.arg) with
+    | Plus, a -> Some (Exp.n_plus x0 (Exp.n_mult a (Num k)))
+    | Minus, a -> Some (Exp.n_minus x0 (Exp.n_mult a (Num k)))
+    | Mult, Num m -> Option.map (fun p -> Exp.n_mult x0 (Num p)) (power m k)
+    | LeftShift, Num b -> Option.map (fun p -> Exp.n_mult x0 (Num p)) (power 2 (b * k))
+    | Div, Num m -> Option.map (fun p -> Exp.n_div x0 (Num p)) (power m k)
+    | RightShift, Num b -> Option.map (fun p -> Exp.n_div x0 (Num p)) (power 2 (b * k))
+    | _ -> None
+
+  (* Iterations past [max_iters] have no listed value. *)
+  let max_iters = 64
+
+  (* The iteration an additive range is at, from 0. *)
+  let iter_index (r : Range.t) : Exp.nexp option =
+    match r.step with
+    | Plus s -> (
+        match r.dir with
+        | Increase -> Some (Exp.n_div (Exp.n_minus (Var r.var) r.lower_bound) s)
+        | Decrease -> Some (Exp.n_div (Exp.n_minus r.upper_bound (Var r.var)) s))
+    | Mult _ -> None
+
+  (* The value a multiplicative range takes at iteration k: start * b^k
+     upwards, start / b^k downwards. *)
+  let chain (r : Range.t) (k : int) : Exp.nexp option =
+    match r.step with
+    | Mult (Num b) when b >= 2 ->
+        Option.map
+          (fun p ->
+            match r.dir with
+            | Increase -> Exp.n_mult r.lower_bound (Num p)
+            | Decrease -> Exp.n_div r.upper_bound (Num p))
+          (power b k)
+    | _ -> None
+
+  let start (r : Range.t) : Exp.nexp =
+    match r.dir with Increase -> r.lower_bound | Decrease -> r.upper_bound
+
+  (* The number of iterations; [None] when it has no closed form. *)
+  let trip_count (r : Range.t) : Exp.nexp option =
     match (r.step, Range.last r) with
-    | Plus step, Some last ->
-        let trip_count =
-          Exp.n_plus
-            (Exp.n_div (Exp.n_minus last r.lower_bound) step)
-            (Num 1)
+    | Plus s, Some last ->
+        let span =
+          match r.dir with
+          | Increase -> Exp.n_minus last r.lower_bound
+          | Decrease -> Exp.n_minus r.upper_bound last
         in
-        l
-        |> List.filter_map (fun (i : Increment.t unop) ->
-            let open Increment in
-            match i.op with
-            | Plus | Minus ->
-                let i_inc =
-                  if i.op = Plus then i.arg else Exp.n_uminus i.arg
-                in
-                let delta = Exp.n_mult i_inc trip_count in
+        Some (Exp.n_if (Range.has_next r) (Exp.n_plus (Exp.n_div span s) (Num 1)) (Num 0))
+    | _ -> None
+
+  (* A value with no closed form is an application of a fresh
+     uninterpreted function [f], defined by a conjunction over the
+     iterations k: [at k = Some (c, args)] gives [c ==> f(args) == value k].
+     At most one [c] holds for each [args], so some [f] satisfies the
+     conjunction whatever the arguments are, and copies of it cannot
+     contradict each other (the aligned pass copies the code before a
+     barrier in a loop). A listed value inlined instead passes the size
+     budget of [Encode_assigns], which then havocs it; and a fresh local
+     with an assertion fails at a barrier: the copies for two iterations
+     constrain the one hoisted local. *)
+  let define (f : string) (at : int -> (Exp.bexp * Exp.nexp list) option)
+      (value : int -> Exp.nexp option) : Exp.bexp =
+    let rec go k =
+      if k > max_iters then []
+      else
+        match (at k, value k) with
+        | Some (c, args), Some v ->
+            Exp.b_impl c (Exp.n_eq (NCall (f, args)) v) :: go (k + 1)
+        | _ -> []
+    in
+    Exp.b_and_ex (go 0)
+
+  (* The value of [i.var] at the start of an iteration, from its value
+     [x0] on entry, with the definition of the function [f] it uses
+     ([Bool true] for a closed form). From a positive start the chain of
+     a multiplicative range is strictly monotone while it stays positive,
+     so the value of the range variable names its iteration. *)
+  let value_in_loop (f : string) (r : Range.t) (i : Increment.t unop) :
+      Exp.nexp * Exp.bexp =
+    let x0 = Exp.Var i.var in
+    match (iter_index r, i.op) with
+    | Some k, Plus -> (Exp.n_plus x0 (Exp.n_mult i.arg k), Bool true)
+    | Some k, Minus -> (Exp.n_minus x0 (Exp.n_mult i.arg k), Bool true)
+    | Some k, _ ->
+        ( NCall (f, [ k; x0 ]),
+          define f (fun k -> Some (Bool true, [ Num k; x0 ])) (after_k i x0) )
+    | None, _ ->
+        let s = start r in
+        let at k =
+          Option.map
+            (fun c ->
+              let positive = Exp.b_and (Exp.n_ge s (Num 1)) (Exp.n_ge c (Num 1)) in
+              (positive, [ c; s; x0 ]))
+            (chain r k)
+        in
+        (NCall (f, [ Var r.var; s; x0 ]), define f at (after_k i x0))
+
+  (* The value of [i.var] after the loop, with the definition of the
+     function [g] it uses; the in-loop [f] of an additive range serves at
+     the trip count. A multiplicative range runs k times when its chain
+     is in the range before k and leaves it at k: from a positive start
+     the chain is monotone and starts at a bound, so this holds for one k
+     at most. *)
+  let value_after (f : string) (g : string) (r : Range.t) (i : Increment.t unop) :
+      (Exp.nexp * Exp.bexp) option =
+    let x0 = Exp.Var i.var in
+    match r.step with
+    | Plus _ -> (
+        match (trip_count r, i.op) with
+        | Some n, Plus -> Some (Exp.n_plus x0 (Exp.n_mult i.arg n), Bool true)
+        | Some n, Minus -> Some (Exp.n_minus x0 (Exp.n_mult i.arg n), Bool true)
+        | Some n, _ -> Some (NCall (f, [ n; x0 ]), Bool true)
+        | None, _ -> None)
+    | Mult _ ->
+        let args = [ r.lower_bound; r.upper_bound; x0 ] in
+        let inside c = Exp.b_and (Exp.n_ge c r.lower_bound) (Exp.n_le c r.upper_bound) in
+        let at k =
+          if k = 0 then Option.map (fun c -> (Exp.b_not (inside c), args)) (chain r 0)
+          else
+            match (chain r (k - 1), chain r k) with
+            | Some p, Some c ->
                 Some
-                  (Stmt.assign Ty.int i.var
-                     (Exp.n_plus (Var i.var) delta))
-            | _ -> None)
-        |> Stmt.from_list
-    | _ -> Stmt.Skip
+                  ( Exp.b_and_ex
+                      [ Exp.n_ge (start r) (Num 1); inside p; Exp.b_not (inside c) ],
+                    args )
+            | _ -> None
+        in
+        Some (NCall (g, args), define g at (after_k i x0))
+
+  let fresh_function : Variable.t -> string =
+    let count = ref 0 in
+    fun x ->
+      incr count;
+      "@" ^ Variable.name x ^ "_" ^ string_of_int !count
+
+  (* For each harvested increment: the definitions of the functions its
+     values use (an assertion before the loop), a [Decl] of its
+     iteration-start value at the top of the body, and its value after
+     the loop. The value after the loop is exact only when every
+     iteration runs to the end of the body ([exact]: no break, no
+     condition besides the range); otherwise it is unknown. A [Decl] in
+     the body hides the body's assignments from
+     [Scoped.Code.fix_assigns], so the value after the loop has to be
+     given here in every case: left out, the code after the loop saw the
+     value from before it. *)
+  let closed_forms ~(exact : bool) (r : Range.t) (l : Increment.t unop list) :
+      Stmt.t * Stmt.t * Stmt.t =
+    let parts =
+      List.map
+        (fun (i : Increment.t unop) ->
+          let f = fresh_function i.var in
+          let v, def = value_in_loop f r i in
+          let def_after, after =
+            match if exact then value_after f (fresh_function i.var) r i else None with
+            | Some (v, d) -> (d, Stmt.assign Ty.int i.var v)
+            | None -> (Exp.Bool true, Stmt.decl (Decl.unset i.var))
+          in
+          (Exp.b_and def def_after, Stmt.decl (Decl.set i.var v), after))
+        l
+    in
+    let defs =
+      match Exp.b_and_ex (List.map (fun (d, _, _) -> d) parts) with
+      | Bool true -> Stmt.Skip
+      | d -> Stmt.Assert (Assert.make d Global)
+    in
+    ( defs,
+      Stmt.from_list (List.map (fun (_, s, _) -> s) parts),
+      Stmt.from_list (List.map (fun (_, _, s) -> s) parts) )
 
   (** Find the first init and return an alterated statement without the init
       found. *)
@@ -205,15 +336,18 @@ module Infer = struct
         Increment.t unop option =
       o |> Increment.parse |> Option.map (fun op -> { var; op; arg })
     in
+    (* [x = e - x] is not a step of [x]: only an operator that commutes
+       may have the variable on its right. *)
+    let commutes : N_binary.t -> bool = function Plus _ | Mult _ -> true | _ -> false in
     match s with
     | Assign a -> (
         match peel_shape a.data with
         | Binary (o, Var l1, Var l2) ->
             if Variable.equal a.var l1 then parse a.var o (Var l2)
-            else if Variable.equal a.var l2 then parse a.var o (Var l1)
+            else if Variable.equal a.var l2 && commutes o then parse a.var o (Var l1)
             else None
-        | Binary (o, r, Var l') | Binary (o, Var l', r) ->
-            if Variable.equal a.var l' then parse a.var o r else None
+        | Binary (o, Var l', r) when Variable.equal a.var l' -> parse a.var o r
+        | Binary (o, r, Var l') when Variable.equal a.var l' && commutes o -> parse a.var o r
         | _ -> None)
     | _ -> None
 
@@ -258,9 +392,28 @@ module Infer = struct
           pre_loop = Stmt.seq x.pre_loop (Stmt.decl_set entry (Var x.name));
         }
 
-  let parse ~(body : Stmt.t) (loop : for_) : t option =
+  (* How many statements of [body] write or declare each name. *)
+  let writes (body : Stmt.t) (acc : int Variable.Map.t) : int Variable.Map.t =
+    let add x = Variable.Map.update x (fun n -> Some (1 + Option.value ~default:0 n)) in
+    Stmt.fold
+      (fun s acc ->
+        match s with
+        | Assign { var; _ } -> add var acc
+        | Decl d -> add d.var acc
+        | Read { target = Some (_, x); _ } -> add x acc
+        | Atomic a -> add a.target acc
+        | Call { result = Some (x, _); _ } -> add x acc
+        | LocationAlias { target; _ } -> add target acc
+        | _ -> acc)
+      body acc
+
+  (* An increment of the body is taken to run once in every iteration: a
+     [continue] could skip it, so a body that has one gives none. *)
+  let parse ?(has_continue = false) ~(body : Stmt.t) (loop : for_) : t option =
     let inc_incs, inc_stmt = parse_inc loop.inc in
-    let body_incs = parse_body_top_incs body in
+    let body_incs = if has_continue then [] else parse_body_top_incs body in
+    let writes = writes body (writes loop.inc Variable.Map.empty) in
+    let written x = Variable.Map.mem x writes in
     let tagged : (Increment.t unop * bool) list =
       (* bool = from_body *)
       List.map (fun i -> (i, false)) inc_incs
@@ -287,13 +440,22 @@ module Infer = struct
                shadow at the top of the body that takes the
                iteration-start value, and the body's [Assign]s
                continue to mutate the shadow within the iteration. *)
+            (* The increment must be the variable's one write in the
+               loop ([c += 1; if (i == 0) c = 0;] is not [c0 + k]), and
+               its argument must not change in the loop ([c += i] is not
+               [c0 + i * k]). *)
+            let invariant (i : Increment.t unop) =
+              let fns = Exp.n_free_names i.arg Variable.Set.empty in
+              not (Variable.Set.mem name fns || Variable.Set.exists written fns)
+            in
+            let only_write (i : Increment.t unop) =
+              Variable.Map.find_opt i.var writes = Some 1
+            in
             let other_incs =
               rest
               |> List.filter (fun (i, _) ->
                      (not (Variable.equal i.var name))
-                     && (match i.op with
-                        | Increment.Plus | Minus -> true
-                        | _ -> false))
+                     && closed_form_op i && invariant i && only_write i)
               |> List.map fst
             in
             let needs_shadow =
@@ -441,11 +603,11 @@ module Infer = struct
     Some (Range.make ~lower_bound ~step ~dir r.name upper_bound)
 end
 
-let to_stmt (l : t) (body : Stmt.t) : Stmt.t =
+let to_stmt ?(has_break = false) ?(has_continue = false) (l : t) (body : Stmt.t) : Stmt.t =
   if body = Skip then Skip
   else
     match
-      let* inf = Infer.parse ~body l in
+      let* inf = Infer.parse ~has_continue ~body l in
       let* r = Infer.to_range inf in
       Some (inf, r)
     with
@@ -458,30 +620,25 @@ let to_stmt (l : t) (body : Stmt.t) : Stmt.t =
             Stmt.seq (Stmt.decl_set inf.name (Var inf.name)) body
           else body
         in
-        (* Prepend [extract_incs]'s closed-form [Decl] shadows for
-           other-variable additive increments inside the [If]
-           branch, so [Scoped.Code.fix_assigns] sees the shadow as
-           defining the variable before it processes the branch's
-           [Assign]s (which mutate the shadow) — otherwise the [If]
-           case would reset its [defined] set and wrap the branch
-           with a spurious [Decl.unset]. *)
-        let body = Stmt.seq (Infer.extract_incs r inf.other_incs) body in
+        (* Prepend the closed-form [Decl] shadows of the other
+           variables' increments inside the [If] branch, so
+           [Scoped.Code.fix_assigns] sees the shadow as defining the
+           variable before it processes the branch's [Assign]s (which
+           mutate the shadow); [post_for] gives each one's value after
+           the loop, exact or unknown, and [defs] defines the functions
+           the values use ([Infer.closed_forms]). *)
+        let exact = (not has_break) && inf.loop_guard = Exp.Bool true in
+        let defs, in_loop, post_for = Infer.closed_forms ~exact r inf.other_incs in
+        let body = Stmt.seq in_loop body in
         let body =
           Stmt.from_list
             [ Stmt.if_ inf.loop_guard body Skip; inf.post_body ]
         in
-        (* Final-value replacement: emit each harvested var's exit
-           value as a post-[For] [Assign] so subsequent sequential
-           code sees the right value through the substitution
-           encoder. Skip when the loop has no computable closed-form
-           trip count (handled by [post_for_assigns] returning
-           [Skip]). *)
-        let post_for = Infer.post_for_assigns r inf.other_incs in
-        Stmt.seq inf.pre_loop (Stmt.seq (For (r, body)) post_for)
+        Stmt.from_list [ inf.pre_loop; defs; For (r, body); post_for ]
     | None ->
         let body = Stmt.If (l.cond, Stmt.seq body l.inc, Skip) in
         Stmt.seq l.init (Star body)
 
-let infer_while (cond : Exp.bexp) (body : Stmt.t) : Stmt.t =
+let infer_while ?(has_break = false) ?(has_continue = false) (cond : Exp.bexp) (body : Stmt.t) : Stmt.t =
   let f = { init = Skip; inc = Stmt.last body; cond } in
-  to_stmt f (Stmt.skip_last body)
+  to_stmt ~has_break ~has_continue f (Stmt.skip_last body)
