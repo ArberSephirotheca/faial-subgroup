@@ -15,12 +15,14 @@ let to_string : t -> string = function
         (stmt inc)
 
 module Increment = struct
-  type t = Plus | LeftShift | Mult | Minus | RightShift | Div
+  (* A right shift keeps its signedness: of a negative value it rounds
+     down, where a division rounds toward zero. *)
+  type t = Plus | LeftShift | Mult | Minus | RightShift of Signedness.t | Div
 
   let parse : N_binary.t -> t option = function
     | Minus _ -> Some Minus
     | Div _ -> Some Div
-    | RightShift _ -> Some RightShift
+    | RightShift s -> Some (RightShift s)
     | Plus _ -> Some Plus
     | LeftShift -> Some LeftShift
     | Mult _ -> Some Mult
@@ -71,6 +73,10 @@ module Infer = struct
        the For-loop's binding. *)
     needs_shadow : bool;
     post_body : Stmt.t;
+    (* Increments under a guard that stays false once false
+       ([guarded_incs]): exact where the guard holds, unknown after the
+       loop. *)
+    guarded : Increment.t unop list;
   }
 
   (* [base^k], or None when it passes [max_int]. *)
@@ -89,7 +95,7 @@ module Infer = struct
     match (i.op, i.arg) with
     | (Plus | Minus), _ -> true
     | (Mult | Div), Num m -> m >= 2
-    | (LeftShift | RightShift), Num s -> 0 <= s && s <= 30
+    | (LeftShift | RightShift _), Num s -> 0 <= s && s <= 30
     | _ -> false
 
   (* The value of [i.var] after [k] iterations, from [x0]. *)
@@ -101,7 +107,8 @@ module Infer = struct
     | Mult, Num m -> Option.map (fun p -> Exp.n_mult x0 (Num p)) (power m k)
     | LeftShift, Num b -> Option.map (fun p -> Exp.n_mult x0 (Num p)) (power 2 (b * k))
     | Div, Num m -> Option.map (fun p -> Exp.n_div x0 (Num p)) (power m k)
-    | RightShift, Num b -> Option.map (fun p -> Exp.n_div x0 (Num p)) (power 2 (b * k))
+    | RightShift Unsigned, Num b -> Option.map (fun p -> Exp.n_div x0 (Num p)) (power 2 (b * k))
+    | RightShift Signed, Num b -> Some (Exp.n_right_shift Signed x0 (Num (b * k)))
     | _ -> None
 
   (* Iterations past [max_iters] have no listed value. *)
@@ -171,6 +178,24 @@ module Infer = struct
      ([Bool true] for a closed form). From a positive start the chain of
      a multiplicative range is strictly monotone while it stays positive,
      so the value of the range variable names its iteration. *)
+  (* [f(k, x0)], the value after k steps, listed up to [max_iters]. A
+     division or right shift of a value below 2^32 in magnitude reaches
+     its limit (0, or -1 for a negative signed shift) by step 32, so past
+     the list it is not unknown. *)
+  let at_step (f : string) (i : Increment.t unop) (x0 : Exp.nexp) (k : Exp.nexp) : Exp.nexp =
+    let limit =
+      match (i.op, i.arg) with
+      | Div, Num m when m >= 2 -> Some (Exp.Num 0)
+      | RightShift Unsigned, Num b when b >= 1 -> Some (Num 0)
+      | RightShift Signed, Num b when b >= 1 -> Some (Exp.n_if (Exp.n_lt x0 (Num 0)) (Num (-1)) (Num 0))
+      | _ -> None
+    in
+    match limit with
+    | Some v ->
+        let small = Exp.b_and (Exp.n_gt x0 (Num (-(1 lsl 32)))) (Exp.n_lt x0 (Num (1 lsl 32))) in
+        Exp.n_if (Exp.b_and (Exp.n_ge k (Num 32)) small) v (NCall (f, [ k; x0 ]))
+    | None -> NCall (f, [ k; x0 ])
+
   let value_in_loop (f : string) (r : Range.t) (i : Increment.t unop) :
       Exp.nexp * Exp.bexp =
     let x0 = Exp.Var i.var in
@@ -178,7 +203,7 @@ module Infer = struct
     | Some k, Plus -> (Exp.n_plus x0 (Exp.n_mult i.arg k), Bool true)
     | Some k, Minus -> (Exp.n_minus x0 (Exp.n_mult i.arg k), Bool true)
     | Some k, _ ->
-        ( NCall (f, [ k; x0 ]),
+        ( at_step f i x0 k,
           define f (fun k -> Some (Bool true, [ Num k; x0 ])) (after_k i x0) )
     | None, _ ->
         let s = start r in
@@ -205,7 +230,7 @@ module Infer = struct
         match (trip_count r, i.op) with
         | Some n, Plus -> Some (Exp.n_plus x0 (Exp.n_mult i.arg n), Bool true)
         | Some n, Minus -> Some (Exp.n_minus x0 (Exp.n_mult i.arg n), Bool true)
-        | Some n, _ -> Some (NCall (f, [ n; x0 ]), Bool true)
+        | Some n, _ -> Some (at_step f i x0 n, Bool true)
         | None, _ -> None)
     | Mult _ ->
         let args = [ r.lower_bound; r.upper_bound; x0 ] in
@@ -407,6 +432,66 @@ module Infer = struct
         | _ -> acc)
       body acc
 
+  (* Increments under one guard, [x = g ? x op a : x], that run in every
+     iteration where [g] holds. When [g] is [e < x] (or [<=], or the
+     mirror) with [x] one of them, unsigned and only divided or shifted
+     right, and [e] invariant, [g] stays false once false: [x] only
+     shrinks, and only under [g]. So where [g] holds every earlier
+     iteration ran the increments, and their closed forms are exact. The
+     loop may use them only under [g] (an [If (g, _, Skip)]) and in the
+     increments themselves; any other statement that is not a [Sync], or
+     an [Assign] or [Decl] that does not name them, gives none
+     (dwtHaar1D's [if (tid < num_threads) { ...; num_threads >>= 1; }]). *)
+  let guarded_incs ~(name : Variable.t) ~(written : Variable.t -> bool)
+      ~(count : Variable.t -> int) (body : Stmt.t) : Increment.t unop list =
+    let stmts = Stmt.to_list body in
+    let guarded : Stmt.t -> (Exp.bexp * Ty.t * Increment.t unop) option = function
+      | Assign { var; data = NIf (g, e, Var y); ty } when Variable.equal var y ->
+          Option.map (fun i -> (g, ty, i)) (match_inc (Assign { var; data = e; ty }))
+      | _ -> None
+    in
+    match List.filter_map guarded stmts with
+    | [] -> []
+    | (g, _, _) :: _ as cands ->
+        let cands = List.filter (fun (g', _, _) -> g' = g) cands in
+        let vs = Variable.Set.of_list (List.map (fun (_, _, (i : Increment.t unop)) -> i.var) cands) in
+        let names e = Exp.n_exists (fun y -> Variable.Set.mem y vs) e in
+        let invariant e =
+          not (Exp.n_exists (fun y -> Variable.equal y name || written y) e)
+        in
+        let shrinks x =
+          List.exists
+            (fun (_, ty, (i : Increment.t unop)) ->
+              Variable.equal i.var x && Ty.is_unsigned ty
+              && (match (i.op, i.arg) with
+                 | Div, Num m -> m >= 2
+                 | RightShift _, Num b -> b >= 1
+                 | _ -> false))
+            cands
+        in
+        let sticky =
+          match g with
+          | NRel ((Lt _ | Le _), e, Var x) | NRel ((Gt _ | Ge _), Var x, e) ->
+              shrinks x && invariant e
+          | _ -> false
+        in
+        let allowed : Stmt.t -> bool = function
+          | Skip | Sync _ -> true
+          | Assign { var; data = NIf (g', _, _); _ } when Variable.Set.mem var vs -> g' = g
+          | If (g', _, Skip) when g' = g -> true
+          | Assign { var; data; _ } -> not (Variable.Set.mem var vs || names data)
+          | Decl d -> not (Variable.Set.mem d.var vs || Option.fold ~none:false ~some:names d.init)
+          | _ -> false
+        in
+        if
+          sticky && List.for_all allowed stmts
+          && List.for_all
+               (fun (_, _, (i : Increment.t unop)) ->
+                 count i.var = 1 && closed_form_op i && invariant i.arg)
+               cands
+        then List.map (fun (_, _, i) -> i) cands
+        else []
+
   (* An increment of the body is taken to run once in every iteration: a
      [continue] could skip it, so a body that has one gives none. *)
   let parse ?(has_continue = false) ~(body : Stmt.t) (loop : for_) : t option =
@@ -470,6 +555,12 @@ module Infer = struct
                 other_incs;
                 extra_step;
                 needs_shadow;
+                guarded =
+                  (if has_continue then []
+                   else
+                     guarded_incs ~name ~written
+                       ~count:(fun x -> Option.value ~default:0 (Variable.Map.find_opt x writes))
+                       body);
                 post_body = Stmt.Skip;
                 loop_guard;
                 init;
@@ -563,7 +654,7 @@ module Infer = struct
       | { op = Mult; arg = a; _ } | { op = Div; arg = a; _ } ->
           Some (Range.Step.Mult a)
       | { op = LeftShift; arg = Num a; _ }
-      | { op = RightShift; arg = Num a; _ } ->
+      | { op = RightShift _; arg = Num a; _ } ->
           Some (Range.Step.Mult (Num (Stage0.Common.pow ~base:2 a)))
       | _ -> None
     else
@@ -603,14 +694,197 @@ module Infer = struct
     Some (Range.make ~lower_bound ~step ~dir r.name upper_bound)
 end
 
+(* A loop that runs a few literal iterations and assigns a variable that
+   has no closed form, such as an increment under a condition
+   ([if (c) t[i++] = v;]), is unrolled: each copy declares the loop
+   variable at its value, so the copies run the exact assignments in
+   order, where the loop would make the variable unknown. *)
+module Unroll = struct
+  let max_iters = 16
+  let max_statements = 512
+
+  (* The values of a range whose bounds and step are literals. *)
+  let values (r : Range.t) : int list option =
+    let lit (n : Exp.nexp) = match Constfold.n_opt n with Num k -> Some k | _ -> None in
+    let ( let* ) = Option.bind in
+    let* lb = lit r.lower_bound in
+    let* ub = lit r.upper_bound in
+    let* next =
+      match (r.step, r.dir) with
+      | Plus s, Increase -> Option.bind (lit s) (fun s -> if s > 0 then Some (fun v -> v + s) else None)
+      | Plus s, Decrease -> Option.bind (lit s) (fun s -> if s > 0 then Some (fun v -> v - s) else None)
+      | Mult b, Increase ->
+          Option.bind (lit b) (fun b -> if b >= 2 && lb >= 1 then Some (fun v -> v * b) else None)
+      | Mult b, Decrease ->
+          Option.bind (lit b) (fun b -> if b >= 2 && lb >= 1 then Some (fun v -> v / b) else None)
+    in
+    let rec go v n acc =
+      if v < lb || v > ub then Some (List.rev acc)
+      else if n >= max_iters then None
+      else go (next v) (n + 1) (v :: acc)
+    in
+    go (match r.dir with Increase -> lb | Decrease -> ub) 0 []
+
+  (* The names in a statement itself, without the statements in it. *)
+  let node_names (s : Stmt.t) : Variable.Set.t =
+    let acc = ref Variable.Set.empty in
+    let add x = acc := Variable.Set.add x !acc in
+    let n e = acc := Exp.n_free_names e !acc; e in
+    let b e = acc := Exp.b_free_names e !acc in
+    let access path index guard =
+      ignore (Field_path.map n path);
+      List.iter (fun e -> ignore (n e)) index;
+      Option.iter b guard
+    in
+    (match s with
+    | Skip | Seq _ | Star _ -> ()
+    | Sync y -> ignore (Sync.map n y)
+    | Assert a -> b a.cond
+    | Read r ->
+        access r.path r.index r.guard;
+        Option.iter (fun (_, x) -> add x) r.target
+    | Write w -> access w.path w.index w.guard
+    | Atomic a ->
+        ignore (Atomic.map n a.atomic);
+        access a.path a.index a.guard;
+        add a.target
+    | LocationAlias l ->
+        add l.target;
+        acc := Pointer.free_names l.pointer !acc
+    | Decl d ->
+        add d.var;
+        Option.iter (fun e -> ignore (n e)) d.init
+    | Assign a ->
+        add a.var;
+        ignore (n a.data)
+    | If (c, _, _) -> b c
+    | For (r, _) -> acc := Range.free_names r !acc
+    | Call c ->
+        List.iter (fun e -> ignore (n e)) c.args;
+        Option.iter (fun (x, _) -> add x) c.result);
+    !acc
+
+  (* The names that a statement and the statements in it read or write. *)
+  let names (s : Stmt.t) : Variable.Set.t =
+    Stmt.fold (fun s acc -> Variable.Set.union (node_names s) acc) s Variable.Set.empty
+
+  (* Whether [body] can read the value of [x] from the iteration before:
+     not when every path sets [x] from other names before it names [x]
+     ([n4 = 0] before an inner loop, a [const int base = ...] in each
+     iteration of an inner loop). A branch sets [x] when both arms do, a
+     loop never (it can run no iteration); a statement that names [x]
+     otherwise reads it. *)
+  let carries (body : Stmt.t) (x : Variable.t) : bool =
+    let rec go : Stmt.t list -> [ `Reads | `Sets | `Neither ] = function
+      | [] -> `Neither
+      | (Assign { var; data; _ } | Decl { var; init = Some data; _ }) :: _
+        when Variable.equal var x && not (Exp.n_mem x data) ->
+          `Sets
+      | If (c, p, q) :: rest when not (Exp.b_mem x c) -> (
+          match (go (Stmt.to_list p), go (Stmt.to_list q)) with
+          | `Reads, _ | _, `Reads -> `Reads
+          | `Sets, `Sets -> `Sets
+          | _ -> go rest)
+      | For (r, b) :: rest when not (Variable.Set.mem x (Range.free_names r Variable.Set.empty)) -> (
+          match go (Stmt.to_list b) with `Reads -> `Reads | _ -> go rest)
+      | s :: rest -> if Variable.Set.mem x (names s) then `Reads else go rest
+    in
+    (* A value that only flows into [x] itself ([base = c ? e : base]) is
+       never seen. *)
+    let used =
+      Stmt.fold
+        (fun s acc ->
+          acc
+          ||
+          match s with
+          | Assign { var; _ } when Variable.equal var x -> false
+          | s -> Variable.Set.mem x (node_names s))
+        body false
+    in
+    used && go (Stmt.to_list body) = `Reads
+
+  (* Whether [body] carries a variable that it does not declare, other
+     than the ones in [closed] (whose values have a closed form). *)
+  let assigns_other (closed : Variable.Set.t) (body : Stmt.t) : bool =
+    let declared =
+      Stmt.fold
+        (fun s acc -> match s with Decl d -> Variable.Set.add d.var acc | _ -> acc)
+        body Variable.Set.empty
+    in
+    let assigned =
+      Stmt.fold
+        (fun s acc ->
+          match s with
+          | Assign a when not (Variable.Set.mem a.var declared || Variable.Set.mem a.var closed) ->
+              Variable.Set.add a.var acc
+          | _ -> acc)
+        body Variable.Set.empty
+    in
+    Variable.Set.exists (carries body) assigned
+
+  let size (body : Stmt.t) : int = Stmt.fold (fun _ n -> n + 1) body 0
+end
+
+(* Whether [init] declares [x], so that it is out of scope after the
+   loop. *)
+let rec declares (x : Variable.t) : Stmt.t -> bool = function
+  | Decl d -> Variable.equal d.var x
+  | Seq (p, q) -> declares x p || declares x q
+  | _ -> false
+
+(* The value of an additive loop's variable after the loop: the first
+   value past the range, or its start when the range is empty. *)
+let exit_value (r : Range.t) : Exp.nexp option =
+  match (r.step, Range.last r) with
+  | Plus s, Some last ->
+      let start, next =
+        match r.dir with
+        | Increase -> (r.lower_bound, Exp.n_plus last s)
+        | Decrease -> (r.upper_bound, Exp.n_minus last s)
+      in
+      Some (Exp.n_if (Range.has_next r) next start)
+  | _ -> None
+
 let to_stmt ?(has_break = false) ?(has_continue = false) (l : t) (body : Stmt.t) : Stmt.t =
-  if body = Skip then Skip
-  else
+  (* An empty body still runs the init and the increments: the loop
+     variable and the stepped variables have their values after it. *)
+  begin
+    (* A loop variable declared before the loop has its exit value after
+       it; left out, the code after the loop saw its value from before. *)
+    let exit (inf : Infer.t) (r : Range.t) : Stmt.t =
+      if declares r.var l.init then Skip
+      else
+        let exact =
+          (not has_break) && inf.loop_guard = Exp.Bool true && (not inf.needs_shadow)
+          && inf.extra_step = []
+        in
+        match if exact then exit_value r else None with
+        | Some v -> Stmt.assign Ty.int r.var v
+        | None -> Stmt.decl (Decl.unset r.var)
+    in
     match
       let* inf = Infer.parse ~has_continue ~body l in
       let* r = Infer.to_range inf in
       Some (inf, r)
     with
+    | Some (inf, r)
+      when (not has_break) && (not has_continue) && (not inf.needs_shadow)
+           && inf.extra_step = [] && inf.loop_guard = Exp.Bool true
+           && not (Variable.Map.mem r.var (Infer.writes (Stmt.seq body inf.post_body) Variable.Map.empty))
+           && Unroll.assigns_other
+                (Variable.Set.of_list (List.map (fun (i : Increment.t Infer.unop) -> i.var) inf.other_incs))
+                (Stmt.seq body inf.post_body)
+           && (match Unroll.values r with
+              | Some vs -> List.length vs * Unroll.size (Stmt.seq body inf.post_body) <= Unroll.max_statements
+              | None -> false) ->
+        let copy v =
+          Stmt.from_list [ Stmt.decl (Decl.set r.var (Num v)); body; inf.post_body ]
+        in
+        (* A branch scopes the copies' declarations of the loop variable,
+           and the variables the copies assign are unknown after it, as
+           after a loop. *)
+        let copies = Stmt.from_list (List.map copy (Option.get (Unroll.values r))) in
+        Stmt.from_list [ inf.pre_loop; If (Exp.Bool true, copies, Skip); exit inf r ]
     | Some (inf, r) ->
         (* When the loop variable is mutated inside the body, shadow it
            with [Decl x = x] so the body's writes target an iteration-local
@@ -629,15 +903,20 @@ let to_stmt ?(has_break = false) ?(has_continue = false) (l : t) (body : Stmt.t)
            the values use ([Infer.closed_forms]). *)
         let exact = (not has_break) && inf.loop_guard = Exp.Bool true in
         let defs, in_loop, post_for = Infer.closed_forms ~exact r inf.other_incs in
+        let gdefs, gin_loop, gpost_for = Infer.closed_forms ~exact:false r inf.guarded in
+        let defs = Stmt.seq defs gdefs and in_loop = Stmt.seq in_loop gin_loop
+        and post_for = Stmt.seq post_for gpost_for in
         let body = Stmt.seq in_loop body in
         let body =
           Stmt.from_list
             [ Stmt.if_ inf.loop_guard body Skip; inf.post_body ]
         in
-        Stmt.from_list [ inf.pre_loop; defs; For (r, body); post_for ]
+        Stmt.from_list [ inf.pre_loop; defs; For (r, body); post_for; exit inf r ]
     | None ->
         let body = Stmt.If (l.cond, Stmt.seq body l.inc, Skip) in
         Stmt.seq l.init (Star body)
+
+  end
 
 let infer_while ?(has_break = false) ?(has_continue = false) (cond : Exp.bexp) (body : Stmt.t) : Stmt.t =
   let f = { init = Skip; inc = Stmt.last body; cond } in

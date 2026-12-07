@@ -1,0 +1,20 @@
+#version 450
+// DRF: each invocation writes t[2x] and t[2x + 1], the second only when
+// 2x + 1 < n (the ExecuTorch int8 output tile store).
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer B { int t[]; };
+layout(push_constant) uniform P { int n; };
+void store(int z) {
+  [[unroll]] for (int m4 = 0; m4 < 1; m4++) {
+    int buffer_idx = z + m4;
+    [[unroll]] for (int n4 = 0; n4 < 2; n4++) {
+      if (z + n4 < n) {
+        t[buffer_idx++] = n4;
+      }
+    }
+  }
+}
+void main() {
+  store(int(gl_GlobalInvocationID.x) * 2);
+}

@@ -1,0 +1,15 @@
+#version 450
+// DRF: each invocation writes its own pair t[2x], t[2x + 1], the second only
+// when 2x + 1 < n.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer B { int t[]; };
+layout(push_constant) uniform P { int n; };
+void main() {
+  int base = int(gl_GlobalInvocationID.x) * 2;
+  int idx = base;
+  for (int k = 0; k < 2; k++) {
+    if (base + k < n) {
+      t[idx++] = k;
+    }
+  }
+}

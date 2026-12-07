@@ -1,0 +1,10 @@
+#version 450
+// Racy: after the loop k == 64 in every invocation.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer B { int t[]; };
+void main() {
+  int k = int(gl_LocalInvocationID.x);
+  for (; k < 64; k++) {
+  }
+  t[k] = int(gl_LocalInvocationID.x);
+}

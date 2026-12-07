@@ -282,6 +282,24 @@ let tests =
     ("racy-scan-stride-overlap.cu", [ "--block-dim=64" ], 1);
     ("racy-scan-stride-inc-slot.cu", [ "--block-dim=64" ], 1);
     ("racy-downsweep-stride-overlap.cu", [ "--block-dim=64" ], 1);
+    (* A loop variable declared before the loop has its exit value after
+       the loop; it kept its value from before, also for an empty loop. *)
+    ("racy-loop-var-after-loop.cu", [], 1);
+    ("racy-loop-var-after-empty-loop.cu", [], 1);
+    (* A loop of a few literal iterations that assigns a variable with no
+       closed form (an increment under a condition) is unrolled. *)
+    ("drf-unroll-conditional-increment.cu", [], 0);
+    ("racy-unroll-conditional-increment.cu", [], 1);
+    (* Increments under a guard that stays false once false (a halving
+       count compared with the thread id) are exact where it holds. *)
+    ("drf-sticky-guard-halving.cu", [ "--block-dim=512" ], 0);
+    ("racy-sticky-guard-no-barrier.cu", [ "--block-dim=512" ], 1);
+    (* A right shift of a negative value rounds down; PR #35 divided. *)
+    ("racy-loop-carried-signed-shift.cu", [], 1);
+    (* If-conversion assigns the merged variables in parallel: a merge
+       read a variable that an earlier merge had already changed. *)
+    ("racy-if-merge-order.cu", [], 1);
+    ("racy-if-merge-swap.cu", [], 1);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)

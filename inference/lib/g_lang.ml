@@ -53,7 +53,14 @@ end
 type value = Int of int | Float of float | Bool of bool | Null
 
 type node =
-  | Symbol of { name : string; id : int; ty : Type.t; values : value list; loc : Location.t }
+  | Symbol of {
+      name : string;
+      id : int;
+      ty : Type.t;
+      values : value list;
+      spec_value : node option;  (* a specialization-constant expression *)
+      loc : Location.t;
+    }
   | Constant of { ty : Type.t; values : value list; loc : Location.t }
   | Binary of { op : string; ty : Type.t; left : node; right : node; loc : Location.t }
   | Unary of { op : string; ty : Type.t; operand : node; loc : Location.t }
@@ -210,6 +217,7 @@ let rec parse_node (j : Yojson.Basic.t) : node =
           id = Option.value ~default:0 (int_opt (field "id" j));
           ty = parse_type (field "type" j);
           values = parse_values j;
+          spec_value = child_opt "spec_value";
           loc;
         }
   | "constant" -> Constant { ty = parse_type (field "type" j); values = parse_values j; loc }
