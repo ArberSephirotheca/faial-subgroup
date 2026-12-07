@@ -294,7 +294,14 @@ module Convert_assigns = struct
                 else acc)
               reads []
           in
-          from_list (hoisted @ (If (cond, ap.residual, aq.residual) :: merges))
+          (* Arms left with nothing to run keep no [If]: one would stop the
+             conversion of an enclosing [If], so a chain [if (a) x = 0;
+             else if (b) x = 1; else x = 2;] would convert one level only. *)
+          let rec empty : t -> bool = function Skip -> true | Seq (p, q) -> empty p && empty q | _ -> false in
+          let branch =
+            if empty ap.residual && empty aq.residual then [] else [ If (cond, ap.residual, aq.residual) ]
+          in
+          from_list (hoisted @ branch @ merges)
     | _ -> If (cond, p, q)
 
   let rec rewrite (s : t) : t =
@@ -322,12 +329,69 @@ let rec returns_value : t -> bool = function
   | Assign _ | Call _ | Break | Continue | Return None ->
       false
 
+(* Returns written in branches, as one result variable. A return ends the
+   function on its path, so what follows the branch holding it runs only on
+   the other paths: it is copied into them. [if (i == 0) return x; return
+   y;] becomes [if (i == 0) r = x; else r = y;], which if-conversion makes
+   [r = (i == 0) ? x : y]. A return in a loop, a return with no value, or
+   copies that grow the body too much are not handled. *)
+module Return_elim = struct
+  exception Unsupported
+
+  let rec flatten : t -> t list = function
+    | Seq (a, b) -> flatten a @ flatten b
+    | Skip -> []
+    | s -> [ s ]
+
+  let rec has_return : t -> bool = function
+    | Return _ -> true
+    | Seq (p, q) | If (_, p, q) -> has_return p || has_return q
+    | While (_, p) | DoWhile (_, p) | Foreach { body = p; _ } -> has_return p
+    | For { init; inc; body; _ } -> has_return init || has_return inc || has_return body
+    | Skip | Sync _ | SyncOp _ | Assert _ | Read _ | Atomic _ | Write _ | LocationAlias _
+    | Decl _ | Assign _ | Call _ | Break | Continue ->
+        false
+
+  let rec size : t -> int = function
+    | Seq (p, q) | If (_, p, q) -> size p + size q
+    | While (_, p) | DoWhile (_, p) | Foreach { body = p; _ } -> 1 + size p
+    | For { init; inc; body; _ } -> 1 + size init + size inc + size body
+    | _ -> 1
+
+  let rewrite (result : Variable.t) (s : t) : t =
+    let rec go : t list -> t = function
+      | [] -> Skip
+      | Return (Some e) :: _ -> Assign { var = result; data = e; ty = Ty.unknown }
+      | If (c, p, q) :: rest when has_return p || has_return q ->
+          If (c, go (flatten p @ rest), go (flatten q @ rest))
+      | s :: _ when has_return s -> raise Unsupported
+      | s :: rest -> seq s (go rest)
+    in
+    let s' = go (flatten s) in
+    if size s' > 4 * size s + 16 then raise Unsupported else s'
+end
+
 (** The infer function generates the Stmt.t code as well the value being
     returned if any. The value is the final [return e] when no earlier
-    statement returns one; after an early [return e], in a branch or a
-    loop, which return runs is not known, so the value is unknown. Taking
-    the final one made [if (n > 3) return 0; return 1;] always 1. *)
+    statement returns one. Returns in branches become one result variable
+    ([Return_elim]); after any other early [return e], in a loop for
+    example, which return runs is not known, so the value is unknown.
+    Taking the final one made [if (n > 3) return 0; return 1;] always 1. *)
 let infer (s : t) : Stmt.t * Exp.nexp option =
+  let only_final =
+    match last s with Return (Some _) -> not (returns_value (skip_last s)) | _ -> false
+  in
+  let s =
+    if returns_value s && not only_final then
+      let result = Variable.from_name "@result" in
+      match Return_elim.rewrite result s with
+      | s' ->
+          from_list
+            [ Decl { var = result; ty = Ty.unknown; init = None }; s';
+              Return (Some (NExp (Var result))) ]
+      | exception Return_elim.Unsupported -> s
+    else s
+  in
   let s = Convert_assigns.rewrite s in
   let code = skip_last s in
   let post, ret =

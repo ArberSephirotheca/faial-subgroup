@@ -180,6 +180,10 @@ had been unknown by accident.
   under a condition that is uniform in each subgroup but mentions another
   name (a value read from memory at `gl_SubgroupID`, for example) is erased
   and can raise a false alarm.
+- A helper's value is exact when its returns sit in branches; after a
+  return in a loop it is unknown. A variable that a loop changes is
+  unknown in each iteration and after the loop. Both can raise false
+  alarms.
 - A barrier inside a loop sends the memory check to the aligned loop
   protocol. That protocol orders a `__syncwarp` only when the call has no
   mask or a literal mask (a macro expands to one). With a named constant

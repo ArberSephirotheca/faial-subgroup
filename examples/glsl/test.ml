@@ -59,6 +59,7 @@ let tests =
     ("racy-loop-assign.comp", [], 1);
     (* A helper that returns early gives an unknown value. *)
     ("racy-helper-early-return.comp", [], 1);
+    ("drf-helper-return-chain.comp", [], 0);
     (* An out argument is unknown after the call. *)
     ("racy-out-parameter.comp", [], 1);
     (* So is a private global that a helper uses. *)

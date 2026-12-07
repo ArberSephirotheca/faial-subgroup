@@ -1,0 +1,13 @@
+#version 450
+// DRF: safe_idx(v, 3) is v.w, the invocation's own index.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Out { uint y[]; };
+uint safe_idx(uvec4 v, int i) {
+  if (i == 0) return v.x;
+  if (i == 1) return v.y;
+  return v.w;
+}
+void main() {
+  uvec4 v = uvec4(0u, 1u, 2u, gl_LocalInvocationID.x);
+  y[safe_idx(v, 3)] = gl_LocalInvocationID.x;
+}
