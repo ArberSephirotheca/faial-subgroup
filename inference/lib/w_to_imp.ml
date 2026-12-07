@@ -829,13 +829,13 @@ module FunctionArguments = struct
 end
 
 module Functions = struct
-  let tr (ctx : Context.t) (e : W_lang.Function.t) : Imp.Kernel.t =
+  let tr ?(helper = true) (ctx : Context.t) (e : W_lang.Function.t) : Imp.Kernel.t =
     let open Imp in
     let body, return =
       let body = e.body |> Statements.tr in
       Infer_stmt.seq (LocalDeclarations.tr e.locals) body
       |> Imp.Atomic_seed_read.rewrite
-      |> Infer_stmt.infer
+      |> Infer_stmt.infer ~helper
     in
     {
       id = Function_id.of_name e.name;
@@ -854,7 +854,7 @@ end
 module EntryPoints = struct
   let tr (ctx : Context.t) (e : W_lang.EntryPoint.t) : Imp.Kernel.t =
     {
-      (Functions.tr ctx e.function_) with
+      (Functions.tr ~helper:false ctx e.function_) with
       block_dim = Some e.workgroup_size;
       visibility = Global;
     }

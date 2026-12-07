@@ -168,6 +168,7 @@ let rejections (ks : Scoped.Kernel.t list) :
       | Rejected_kernel.Reason.UnnamedRegion _
       | Rejected_kernel.Reason.WriteThroughCall _
       | Rejected_kernel.Reason.UnnamedStoreTarget _
+      | Rejected_kernel.Reason.UnsupportedStatement _
       | Rejected_kernel.Reason.UnsupportedAsyncAsm _ ->
           (r.kernel, (Rejected_kernel.Reason.label r.reason, [])))
 

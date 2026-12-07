@@ -1099,6 +1099,43 @@ module Make (L : Logger) = struct
           if List.length given = expected then given
           else List.init expected (fun _ -> infer_expr (byte_arg a))
     in
+    (* The element a temporary was read from: D_lang reads a call's array
+       argument [f(y[i])] into a temporary before the call. *)
+    let read_sources : (Variable.t, D_lang.d_subscript) Hashtbl.t = Hashtbl.create 16 in
+    (* A mutable reference parameter lets the callee store into its
+       argument, and the inliner binds a copy. After the call, an argument
+       read from an element is written (a store the callee may do, at the
+       end of the call: with no barrier in the callee, in the same barrier
+       interval), and a local argument is unknown. *)
+    let reference_writebacks (types : Ty.t option list) (args : D_lang.Expr.t list) :
+        Infer_stmt.t list =
+      if List.length types <> List.length args then []
+      else
+        List.concat
+          (List.map2
+             (fun (ty : Ty.t option) (a : D_lang.Expr.t) ->
+               match (ty, a) with
+               | Some ty, Ident v when Ty.is_reference ty && Ty.writes_through ty -> (
+                   match Hashtbl.find_opt read_sources v.name with
+                   | Some source ->
+                       [
+                         Infer_stmt.Write
+                           {
+                             path =
+                               D_lang.subscript_path source
+                               |> Field_path.map infer_expr
+                               |> Field_path.set_location source.location;
+                             index = List.map infer_expr (D_lang.subscript_index source);
+                             payload = None;
+                             guard = None;
+                           };
+                       ]
+                   | None ->
+                       let ty = Context.resolve (D_lang.Expr.to_type a) ctx in
+                       [ Infer_stmt.Assign { var = v.name; ty; data = Infer_exp.Unknown (Variable.name v.name) } ])
+               | _ -> [])
+             types args)
+    in
     let infer_call ?(result = None) (func : D_lang.Expr.t)
         (args : D_lang.Expr.t list) : Infer_stmt.t =
       let private_scalar = function
@@ -1170,22 +1207,25 @@ module Make (L : Logger) = struct
                     List.map Option.some s.types
                   else List.map (fun _ -> None) args
                 in
-                Call
-                  {
-                    result;
-                    id = s.id;
-                    args =
-                      List.concat
-                        (List.map2
-                           (fun param a ->
-                             expand_arg ?param
-                               ~expand_vectors:s.expand_vectors a)
-                           types args);
-                  }
+                Infer_stmt.from_list
+                  (Call
+                     {
+                       result;
+                       id = s.id;
+                       args =
+                         List.concat
+                           (List.map2
+                              (fun param a ->
+                                expand_arg ?param
+                                  ~expand_vectors:s.expand_vectors a)
+                              types args);
+                     }
+                  :: reference_writebacks types args)
               else Skip
           | None -> Skip)
     in
 
+    let switch_count = ref 0 in
     let rec infer : D_lang.Stmt.t -> Imp.Infer_stmt.t = function
       | Skip -> Skip
       | SExpr
@@ -1248,6 +1288,7 @@ module Make (L : Logger) = struct
                | None ->
                    Infer_stmt.Write { path; index; payload = w.payload; guard }))
       | ReadAccessStmt r ->
+          Hashtbl.replace read_sources r.target r.source;
           let path =
             D_lang.subscript_path r.source
             |> Field_path.map infer_expr
@@ -1506,8 +1547,65 @@ module Make (L : Logger) = struct
           let body = infer w.body in
           let cond = infer_expr w.cond in
           While (cond, body)
-      | SwitchStmt { body = s; _ } | CaseStmt { body = s; _ } | DefaultStmt s ->
-          infer s
+      (* A switch runs its case groups from the first label that matches
+         (or [default]) until a [break], [return], or [continue]; a group
+         that ends otherwise falls through into the next. Each group runs
+         under its entry condition or the fall-through from the group
+         before, over the value bound once before the cases. The cases ran
+         one after another, unconditionally: an assignment in a later case
+         overwrote an earlier one, and the first [return] gave the value.
+         [D_lang.Stmt.unsupported_switch] rejects a group that leaves early. *)
+      | SwitchStmt { cond; body } ->
+          incr switch_count;
+          let v = Variable.from_name ("@switch" ^ string_of_int !switch_count) in
+          let value = Infer_exp.NExp (Var v) in
+          let groups = D_lang.Stmt.switch_groups body in
+          let cases =
+            List.concat_map (fun (ls, _) -> List.filter_map Fun.id ls) groups
+            |> List.map infer_expr
+          in
+          let matches = function
+            | Some e -> Infer_exp.n_eq value (infer_expr e)
+            | None ->
+                List.fold_left
+                  (fun acc c -> Infer_exp.BRel (BAnd, BExp acc, BExp (Infer_exp.not_ (BExp (Infer_exp.n_eq value c)))))
+                  (Infer_exp.Bool true) cases
+          in
+          let entry ls =
+            match ls with
+            | [] -> Infer_exp.Bool false
+            | l :: ls ->
+                List.fold_left (fun acc l -> Infer_exp.or_ (BExp acc) (BExp (matches l))) (matches l) ls
+          in
+          let exits stmts =
+            match List.rev stmts with
+            | (D_lang.Stmt.BreakStmt | ReturnStmt _ | ContinueStmt) :: _ -> true
+            | _ -> false
+          in
+          let drop_break stmts =
+            match List.rev stmts with
+            | D_lang.Stmt.BreakStmt :: rest -> List.rev rest
+            | _ -> stmts
+          in
+          let _, code =
+            List.fold_left
+              (fun (prev, code) (ls, stmts) ->
+                let run =
+                  match prev with
+                  | Some p -> Infer_exp.or_ (BExp (entry ls)) (BExp p)
+                  | None -> entry ls
+                in
+                let body =
+                  List.fold_left (fun acc st -> Infer_stmt.seq acc (infer st)) Infer_stmt.Skip
+                    (drop_break stmts)
+                in
+                let next = if exits stmts then None else Some run in
+                (next, code @ [ Infer_stmt.If (BExp run, body, Skip) ]))
+              (None, []) groups
+          in
+          let ty = D_lang.Expr.to_type cond |> resolve in
+          Infer_stmt.from_list (Decl { var = v; ty; init = Some (infer_expr cond) } :: code)
+      | CaseStmt { body = s; _ } | DefaultStmt s -> infer s
       | AsmStmt a ->
           (* Outputs precede inputs in %N indexing, per GCC inline-asm. *)
           let operands : Exp.nexp option list =
@@ -1536,7 +1634,12 @@ module Make (L : Logger) = struct
           let index = List.map infer_expr target.index in
           Infer_stmt.SyncOp
             { mode; array = D_lang.subscript_name target; index; loc }
-      | Seq (s1, s2) -> Seq (infer s1, infer s2)
+      | Seq (s1, s2) ->
+          (* In order: a read records its element before a later call that
+             passes the temporary by reference ([read_sources]). *)
+          let s1 = infer s1 in
+          let s2 = infer s2 in
+          Seq (s1, s2)
       | LambdaDecl _ ->
           (* [Lift_lambdas.lift_program] runs at the start of
              [parse_program] and removes every [LambdaDecl]. *)
@@ -1756,7 +1859,7 @@ module Make (L : Logger) = struct
         k.code initial in
       infer_stmt ~private_scalars ~decomposed ~regions ctx k.code
       |> Imp.Atomic_seed_read.rewrite
-      |> Infer_stmt.infer
+      |> Infer_stmt.infer ~helper:(k.attribute = Auxiliary)
     in
     report (fun () -> type_tree_report ctx k parameters);
     (* type parameters become global variables because c-t-j doesn't represent
@@ -1808,10 +1911,31 @@ module Make (L : Logger) = struct
                      Imp.Rejected_kernel.Reason.WriteThroughCall { location })
               |> (function
                    | Some r -> Some r
-                   | None ->
-                       D_lang.Stmt.unnamed_member_store k.code
-                       |> Option.map (fun location ->
-                              Imp.Rejected_kernel.Reason.UnnamedStoreTarget { location })));
+                   | None -> (
+                       match D_lang.Stmt.unnamed_member_store k.code with
+                       | Some location -> Some (Imp.Rejected_kernel.Reason.UnnamedStoreTarget { location })
+                       | None -> (
+                           let unsupported what location =
+                             Imp.Rejected_kernel.Reason.UnsupportedStatement { location; what }
+                           in
+                           match D_lang.Stmt.unsupported_switch k.code with
+                           | Some l -> Some (unsupported "switch case that leaves before its end" l)
+                           | None -> (
+                               match D_lang.Stmt.memory_reference k.code with
+                               | Some l -> Some (unsupported "reference to memory" l)
+                               | None ->
+                                   (* A reference parameter that a function
+                                      with a barrier assigns: the store the
+                                      caller writes back after the call may
+                                      sit before the barrier. *)
+                                   if D_lang.Stmt.has_barrier k.code then
+                                     k.params
+                                     |> List.find_map (fun (p : C_lang.Param.t) ->
+                                            if Ty.is_reference p.ty_var.ty then
+                                              D_lang.Stmt.assigns p.ty_var.name k.code
+                                            else None)
+                                     |> Option.map (unsupported "store through a reference parameter before a barrier")
+                                   else None)))));
       } )
 
   let parse_program ?(policy = Opaque_call_policy.default)

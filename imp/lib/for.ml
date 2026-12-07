@@ -511,6 +511,11 @@ module Infer = struct
           (* Try to find a range from this increment: *)
           match
             let* cond, loop_guard = parse_cond name loop.cond in
+            (* The bound is read in every iteration: one that the loop
+               changes ([for (i = 0; i < m; i++) m -= 1;]) gives no range. *)
+            let* () =
+              if Exp.n_exists (fun y -> written y) cond.arg then None else Some ()
+            in
             let init, pre_loop = parse_init name loop.init in
             let rest = skipped @ todo in
             (* Same-variable increments beyond the primary contribute to step. *)

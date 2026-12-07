@@ -673,6 +673,144 @@ module Stmt = struct
     in
     find_target target
 
+  (* The case groups of a switch body, in order: each group's labels
+     ([Some case], or [None] for [default]) and its statements up to the
+     next label. A statement before the first label is unreachable. *)
+  let switch_groups (body : t) : (Expr.t option list * t list) list =
+    let rec flatten : t -> t list = function
+      | Seq (a, b) -> flatten a @ flatten b
+      | Skip -> []
+      | s -> [ s ]
+    in
+    let rec labels : t -> Expr.t option list * t = function
+      | CaseStmt { case; body } ->
+          let l, s = labels body in
+          (Some case :: l, s)
+      | DefaultStmt body ->
+          let l, s = labels body in
+          (None :: l, s)
+      | s -> ([], s)
+    in
+    let rec go acc = function
+      | [] -> List.rev acc
+      | s :: rest -> (
+          match labels s with
+          | [], s -> (
+              match acc with
+              | (ls, ss) :: acc -> go ((ls, ss @ [ s ]) :: acc) rest
+              | [] -> go acc rest)
+          | ls, s -> go ((ls, flatten s) :: acc) rest)
+    in
+    go [] (flatten body)
+
+  (* Whether a statement can leave the switch around it: a [break] that
+     is not in a loop or switch inside it. *)
+  let rec breaks : t -> bool = function
+    | BreakStmt -> true
+    | Seq (a, b) -> breaks a || breaks b
+    | IfStmt { then_stmt; else_stmt; _ } -> breaks then_stmt || breaks else_stmt
+    | CaseStmt { body; _ } | DefaultStmt body -> breaks body
+    | _ -> false
+
+  (* A switch whose case group leaves it before its end, as a [break]
+     under a condition: the lowering into conditions does not cover it. *)
+  let unsupported_switch : t -> Location.t option =
+    let loc (cond : Expr.t) =
+      Expr.find_map
+        (function Expr.Ident v -> Some (Variable.location (Decl_expr.name v)) | _ -> None)
+        cond
+      |> Option.value ~default:Location.empty
+    in
+    let rec walk : t -> Location.t option = function
+      | SwitchStmt { cond; body } ->
+          let bad =
+            List.exists
+              (fun (_, stmts) ->
+                let rec early = function
+                  | [] | [ _ ] -> false
+                  | s :: rest -> breaks s || early rest
+                in
+                early stmts
+                || (match List.rev stmts with
+                   | last :: _ -> (match last with BreakStmt -> false | s -> breaks s)
+                   | [] -> false))
+              (switch_groups body)
+          in
+          if bad then Some (loc cond) else walk body
+      | Seq (a, b) -> ( match walk a with Some l -> Some l | None -> walk b)
+      | IfStmt { then_stmt; else_stmt; _ } -> (
+          match walk then_stmt with Some l -> Some l | None -> walk else_stmt)
+      | WhileStmt { body; _ } | DoStmt { body; _ } | DefaultStmt body
+      | CaseStmt { body; _ } ->
+          walk body
+      | ForStmt { body; _ } -> walk body
+      | _ -> None
+    in
+    walk
+
+  (* A local reference bound to memory, [int &r = y[i];]: the front end
+     reads the element at the declaration, so a store through [r] was lost
+     and a read through it moved before any barrier in between. Rewriting
+     marks the declaration, and the kernel is rejected. *)
+  let memory_reference_attr = "faial:memory-reference"
+  let const_memory_reference_attr = "faial:const-memory-reference"
+
+  let rec memory_reference_in ~(with_barrier : bool) (st : t) : Location.t option =
+    let memory_reference = memory_reference_in ~with_barrier in
+    match st with
+    | DeclStmt l ->
+        List.find_map
+          (fun (d : Decl.t) ->
+            if List.mem memory_reference_attr d.attrs
+               || (with_barrier && List.mem const_memory_reference_attr d.attrs)
+            then Some (Variable.location d.var)
+            else None)
+          l
+    | Seq (a, b) -> ( match memory_reference a with Some l -> Some l | None -> memory_reference b)
+    | IfStmt { then_stmt; else_stmt; _ } -> (
+        match memory_reference then_stmt with Some l -> Some l | None -> memory_reference else_stmt)
+    | WhileStmt { body; _ } | DoStmt { body; _ } | SwitchStmt { body; _ } | DefaultStmt body
+    | CaseStmt { body; _ } ->
+        memory_reference body
+    | ForStmt { body; _ } -> memory_reference body
+    | ReadAccessStmt _ | Skip | WriteAccessStmt _ | AtomicAccessStmt _ | BreakStmt | GotoStmt
+    | ReturnStmt _ | ContinueStmt | SExpr _ | AsmStmt _ | BarrierOp _ | LambdaDecl _ ->
+        None
+
+  (* Whether the code has a block or warp barrier. *)
+  let rec has_barrier : t -> bool = function
+    | BarrierOp _ -> true
+    | SExpr (CallExpr { func = Ident { name; _ }; _ }) ->
+        List.mem (Variable.name name) [ "__syncthreads"; "__syncwarp"; "__syncthreads_count"; "__syncthreads_and"; "__syncthreads_or" ]
+    | Seq (a, b) -> has_barrier a || has_barrier b
+    | IfStmt { then_stmt; else_stmt; _ } -> has_barrier then_stmt || has_barrier else_stmt
+    | WhileStmt { body; _ } | DoStmt { body; _ } | SwitchStmt { body; _ } | DefaultStmt body
+    | CaseStmt { body; _ } ->
+        has_barrier body
+    | ForStmt { body; _ } -> has_barrier body
+    | _ -> false
+
+  (* A reference to memory the front end cannot follow: a mutable one, or
+     a const one in a function with a barrier. *)
+  let memory_reference (code : t) : Location.t option =
+    memory_reference_in ~with_barrier:(has_barrier code) code
+
+  (* Whether the code assigns [x]: [x = e], [x op= e], [x++]. *)
+  let assigns (x : Variable.t) : t -> Location.t option =
+    let is_x = function
+      | Expr.Ident v -> Variable.equal (Decl_expr.name v) x
+      | _ -> false
+    in
+    find_target
+      (Expr.find_map (function
+        | Expr.BinaryOperator { opcode; lhs; _ }
+          when is_x lhs
+               && List.mem opcode [ "="; "+="; "-="; "*="; "/="; "%="; "<<="; ">>="; "&="; "|="; "^=" ] ->
+            Some (Variable.location x)
+        | Expr.UnaryOperator { opcode = "++" | "--"; child; _ } when is_x child ->
+            Some (Variable.location x)
+        | _ -> None))
+
   (* A store to a member of an address that rewriting could not name,
      [(c ? p : q)->f = v], is still an assignment after rewriting, and no
      later stage turns it into an access. A name, [this] included, is never
@@ -2186,6 +2324,11 @@ let build_switch_chain (cond : Expr.t) (groups : switch_group list)
    previous behaviour rather than introducing a new failure mode). *)
 let lower_switch (cond : Expr.t) (body : Stmt.t) : Stmt.t =
   match partition_switch (switch_chunks body) with
+  (* A [break] left in a group leaves the switch under a condition; in the
+     chain it would leave an enclosing loop or nothing. Keep the switch,
+     which [Stmt.unsupported_switch] rejects. *)
+  | Ok groups when List.exists (fun (g : switch_group) -> Stmt.breaks g.body) groups ->
+      SwitchStmt { cond; body }
   | Ok groups -> build_switch_chain cond groups
   | Error msg ->
       prerr_endline
@@ -2243,6 +2386,26 @@ let rec rewrite_stmt (s : C_lang.Stmt.t) : Stmt.t =
                 body = rewrite_stmt l.body;
                 ret_ty = l.ret_ty;
               }))
+  | DeclStmt
+      (({ var; ty; attrs; init = Some (IExpr (ArraySubscriptExpr _ | UnaryOperator { opcode = "*"; _ })) } :
+         C_lang.Decl.t)
+      :: d)
+    when Ty.is_reference ty && Ty.writes_through ty ->
+      Stmt.seq
+        (DeclStmt [ { var; ty; init = None; attrs = Stmt.memory_reference_attr :: attrs } ])
+        (rewrite_stmt (DeclStmt d))
+  (* A const reference reads the element at each use, and the front end
+     reads it once here: the same value unless a barrier lies between, so
+     a function with a barrier is rejected ([Stmt.memory_reference]). *)
+  | DeclStmt
+      ((({ ty; init = Some (IExpr (ArraySubscriptExpr _ | UnaryOperator { opcode = "*"; _ })); _ } as dcl) :
+         C_lang.Decl.t)
+      :: d)
+    when Ty.is_reference ty && not (List.mem Stmt.const_memory_reference_attr dcl.attrs) ->
+      Stmt.seq
+        (DeclStmt [ { var = dcl.var; ty; init = None; attrs = [ Stmt.const_memory_reference_attr ] } ])
+        (rewrite_stmt
+           (DeclStmt ({ dcl with attrs = Stmt.const_memory_reference_attr :: dcl.attrs } :: d)))
   | DeclStmt ({ var; init = Some (IExpr (ArraySubscriptExpr a)); _ } :: d) ->
       run
         (let* a = rewrite_subscript a in

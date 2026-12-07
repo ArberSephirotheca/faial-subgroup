@@ -7,6 +7,7 @@ module Reason = struct
     | UnnamedRegion of { location : Location.t; region : string }
     | WriteThroughCall of { location : Location.t }
     | UnnamedStoreTarget of { location : Location.t }
+    | UnsupportedStatement of { location : Location.t; what : string }
     | UnsupportedAsyncAsm of { location : Location.t option; template : string }
 
   let to_string : t -> string = function
@@ -16,6 +17,7 @@ module Reason = struct
     | UnnamedRegion _ -> "unsupported field access"
     | WriteThroughCall _ -> "unsupported assignment target"
     | UnnamedStoreTarget _ -> "unsupported assignment target"
+    | UnsupportedStatement { what; _ } -> "unsupported " ^ what
     | UnsupportedAsyncAsm _ -> "async assembly requires lifetime-aware analysis"
 
   let hint : t -> string option = function
@@ -43,6 +45,10 @@ module Reason = struct
            such as a choice between two pointers. Analyzing the kernel without \
            it would answer for a program with that store missing. Store \
            through a named pointer or array."
+    | UnsupportedStatement _ ->
+        Some
+          "Analyzing the kernel without modeling this statement would answer \
+           for a different program."
     | UnsupportedAsyncAsm { template; _ } ->
         Some
           ("The ordinary protocol cannot discard the outstanding effects of "
@@ -56,15 +62,18 @@ module Reason = struct
     | UnnamedRegion _ -> "unnamed-region"
     | WriteThroughCall _ -> "write-through-call"
     | UnnamedStoreTarget _ -> "unnamed-store-target"
+    | UnsupportedStatement _ -> "unsupported-statement"
     | UnsupportedAsyncAsm _ -> "unsupported-async-asm"
 
   let path : t -> string list = function
     | RecursiveCall { path } | UndefinedKernel { path } -> path
-    | UnnamedRegion _ | WriteThroughCall _ | UnnamedStoreTarget _ | UnsupportedAsyncAsm _ -> []
+    | UnnamedRegion _ | WriteThroughCall _ | UnnamedStoreTarget _ | UnsupportedStatement _
+    | UnsupportedAsyncAsm _ -> []
 
   let location : t -> Location.t option = function
     | RecursiveCall _ | UndefinedKernel _ -> None
-    | UnnamedRegion { location; _ } | WriteThroughCall { location } | UnnamedStoreTarget { location } ->
+    | UnnamedRegion { location; _ } | WriteThroughCall { location } | UnnamedStoreTarget { location }
+    | UnsupportedStatement { location; _ } ->
         Some location
     | UnsupportedAsyncAsm { location; _ } -> location
 end
