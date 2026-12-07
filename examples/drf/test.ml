@@ -308,6 +308,9 @@ let tests =
     ("drf-helper-return-chain.cu", [], 0);
     ("drf-helper-return-if-else.cu", [], 0);
     ("drf-helper-code-after-return.cu", [], 0);
+    (* A long chain of assignments after the return is not if-converted;
+       its value doubled at each step and the check did not end. *)
+    ("drf-helper-return-mix-chain.cu", [], 0);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
