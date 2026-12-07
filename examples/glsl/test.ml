@@ -57,6 +57,8 @@ let tests =
     ("racy-nested-runtime-index.comp", [], 1);
     (* A variable assigned in a loop is unknown after the loop. *)
     ("racy-loop-assign.comp", [], 1);
+    (* A helper that returns early gives an unknown value. *)
+    ("racy-helper-early-return.comp", [], 1);
     (* An out argument is unknown after the call. *)
     ("racy-out-parameter.comp", [], 1);
     (* So is a private global that a helper uses. *)

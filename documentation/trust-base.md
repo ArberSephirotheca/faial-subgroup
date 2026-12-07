@@ -154,7 +154,12 @@ blocks, so with `--grid-level` a race through an index that uses it, such as
 `y[blockIdx.x + s]`, went unreported. Builds before PR #31 did not wrap an
 unsigned difference: with 1002 threads `threadIdx.x - 1 >= 1000` was false for
 thread 0, so a race between threads 0 and 1001 went unreported (and
-`threadIdx.x - 1 < 1` gave a false alarm).
+`threadIdx.x - 1 < 1` gave a false alarm). Every build before PR #33 took a
+helper's value from its final `return` even when an earlier `return` in a
+branch or loop could run first, on every route: `if (n > 3) return 0;
+return 1;` always gave 1, as did ExecuTorch's `safe_idx` its last component.
+PR #27 made one case of this visible: an early return in a loop, whose value
+had been unknown by accident.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

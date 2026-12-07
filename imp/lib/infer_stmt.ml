@@ -312,16 +312,32 @@ module Convert_assigns = struct
         s
 end
 
+(* Whether [s] returns a value somewhere. *)
+let rec returns_value : t -> bool = function
+  | Return (Some _) -> true
+  | Seq (p, q) | If (_, p, q) -> returns_value p || returns_value q
+  | While (_, p) | DoWhile (_, p) | Foreach { body = p; _ } -> returns_value p
+  | For { init; inc; body; _ } -> returns_value init || returns_value inc || returns_value body
+  | Skip | Sync _ | SyncOp _ | Assert _ | Read _ | Atomic _ | Write _ | LocationAlias _ | Decl _
+  | Assign _ | Call _ | Break | Continue | Return None ->
+      false
+
 (** The infer function generates the Stmt.t code as well the value being
-    returned if any. *)
+    returned if any. The value is the final [return e] when no earlier
+    statement returns one; after an early [return e], in a branch or a
+    loop, which return runs is not known, so the value is unknown. Taking
+    the final one made [if (n > 3) return 0; return 1;] always 1. *)
 let infer (s : t) : Stmt.t * Exp.nexp option =
   let s = Convert_assigns.rewrite s in
   let code = skip_last s in
   let post, ret =
     match last s with
-    | Return (Some e) ->
+    | Return (Some e) when not (returns_value code) ->
         let decls, e = Infer_exp.decls (Infer_exp.to_nexp e) in
         (decls, Some e)
+    | Return (Some e) ->
+        let decls, _ = Infer_exp.decls (Infer_exp.to_nexp e) in
+        (decls, None)
     | s -> (to_stmt s, None)
   in
   (Stmt.seq (to_stmt code) post, ret)

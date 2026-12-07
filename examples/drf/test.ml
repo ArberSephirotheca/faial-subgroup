@@ -273,6 +273,11 @@ let tests =
     (* An unsigned difference wraps: [0 - 1] is [2^32 - 1]. *)
     ("drf-unsigned-minus-wrap.cu", [], 0);
     ("racy-unsigned-minus-wrap.cu", [ "--block-dim=1002" ], 1);
+    (* A helper that returns early, in a branch or a loop, gives an unknown
+       value; its final return alone was taken. *)
+    ("racy-helper-early-return-if.cu", [], 1);
+    ("racy-helper-early-return-loop.cu", [], 1);
+    ("drf-helper-early-return.cu", [], 0);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
