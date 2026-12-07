@@ -829,6 +829,7 @@ let translate (arch : Architecture.t) (a : t) (k : Kernel.t) :
        Aligned.print_kernels
   (* 7. split per sync *)
   |> Phasesplit.translate
+  |> Phasesplit.distinct
   |> Phase_timer.boundary "phase-split"
   |> show_or_stop ~stop_at:a.stop_at ~stage:Stage.Phase_split
        ~show:a.show_phase_split Phasesplit.print_kernels

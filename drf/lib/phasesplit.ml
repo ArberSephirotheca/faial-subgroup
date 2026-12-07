@@ -92,6 +92,23 @@ let translate (ks : Aligned.Kernel.t stream) : Kernel.t stream =
 
 (* ---------------------- SERIALIZATION ------------------------ *)
 
+(* The alternatives of a synchronized branch repeat most of their phases,
+   and a phase's check does not depend on the alternative it came from:
+   each distinct phase is checked once. Under symbolic sizes, a helper that
+   returns before a barrier ([if (blockDim.x <= 32) return v;]) doubled the
+   alternatives at each call, nearly all with the same phases. The table of
+   seen phases is made on each run of the stream. *)
+let distinct (s : Kernel.t Streamutil.stream) : Kernel.t Streamutil.stream =
+  {
+    stream_run =
+      (fun handler ->
+        let seen = Hashtbl.create 64 in
+        s.stream_run (fun k ->
+            if not (Hashtbl.mem seen k) then (
+              Hashtbl.add seen k ();
+              handler k)));
+  }
+
 let print_kernels (ks : Kernel.t Streamutil.stream) : unit =
   print_endline "; conc";
   let count = ref 0 in
