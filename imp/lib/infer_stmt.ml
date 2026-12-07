@@ -317,19 +317,37 @@ module Convert_assigns = struct
             | Some e -> e
             | None -> IE.NExp (IE.Var v)
           in
+          (* The merges read the values from before the branch: [cond] and
+             each arm's value can name a merged variable. A variable is
+             assigned after every merge that reads it; a cycle ([x = y;
+             y = x]) goes through fresh temporaries. Assigned in name
+             order, [if (t < n) { n = n >> 2; c = 1; }] set c only where
+             t < n >> 2. *)
+          let data v = IE.NExp (IE.NIf (cond, value ap v, value aq v)) in
+          let merge_reads = Variable.Map.mapi (fun v _ -> IE.free_names (data v) Variable.Set.empty) merge_vars in
+          let readers v = Variable.Map.filter (fun u fns -> (not (Variable.equal u v)) && Variable.Set.mem v fns) merge_reads in
+          let rec order (todo : Ty.t Variable.Map.t) (acc : (Variable.t * Ty.t) list) =
+            if Variable.Map.is_empty todo then Some (List.rev acc)
+            else
+              match
+                Variable.Map.bindings todo
+                |> List.find_opt (fun (v, _) ->
+                       Variable.Map.for_all (fun u _ -> not (Variable.Map.mem u todo)) (readers v))
+              with
+              | Some (v, ty) -> order (Variable.Map.remove v todo) ((v, ty) :: acc)
+              | None -> None
+          in
           let merges =
-            Variable.Map.fold
-              (fun v ty acc ->
-                let data = IE.NExp (IE.NIf (cond, value ap v, value aq v)) in
-                Assign { var = v; ty; data } :: acc)
-              merge_vars []
+            match order merge_vars [] with
+            | Some vs -> List.map (fun (v, ty) -> Assign { var = v; ty; data = data v }) vs
+            | None ->
+                let tmp v = Variable.update_name (fun n -> "@merge_" ^ n) v in
+                let vs = Variable.Map.bindings merge_vars in
+                List.map (fun (v, ty) -> Decl { var = tmp v; ty; init = Some (data v) }) vs
+                @ List.map (fun (v, ty) -> Assign { var = v; ty; data = IE.NExp (IE.Var (tmp v)) }) vs
           in
           let merge_free =
-            List.fold_left
-              (fun acc -> function
-                | Assign { data; _ } -> IE.free_names data acc
-                | _ -> acc)
-              Variable.Set.empty merges
+            Variable.Map.fold (fun _ fns acc -> Variable.Set.union fns acc) merge_reads Variable.Set.empty
           in
           let reads =
             Variable.Map.union (fun _ ty _ -> Some ty) ap.reads aq.reads
@@ -425,7 +443,32 @@ end
     ([Return_elim]); after any other early [return e], in a loop for
     example, which return runs is not known, so the value is unknown.
     Taking the final one made [if (n > 3) return 0; return 1;] always 1. *)
+(* A loop with no init whose variable is set just before it (every GLSL
+   loop, and CUDA's [int i = 0; for (; i < n; i++)]) takes that value as
+   its init, so its range starts at a known value. The statement stays,
+   as the variable lives on after the loop. *)
+let rec attach_init (s : t) : t =
+  let mentions var cond = Variable.Set.mem var (Infer_exp.free_names cond Variable.Set.empty) in
+  let rec go : t list -> t list = function
+    | ((Decl { var; ty; init = Some data } | Assign { var; ty; data }) as d) :: For f :: rest
+      when f.init = Skip && mentions var f.cond ->
+        d :: For { f with init = Assign { var; data; ty }; body = attach_init f.body } :: go rest
+    | s :: rest -> attach_init_one s :: go rest
+    | [] -> []
+  and attach_init_one : t -> t = function
+    | If (c, p, q) -> If (c, attach_init p, attach_init q)
+    | While (c, b) -> While (c, attach_init b)
+    | DoWhile (c, b) -> DoWhile (c, attach_init b)
+    | For f -> For { f with body = attach_init f.body }
+    | Foreach f -> Foreach { f with body = attach_init f.body }
+    | s -> s
+  in
+  match s with
+  | Seq _ -> from_list (go (Return_elim.flatten s))
+  | s -> attach_init_one s
+
 let infer (s : t) : Stmt.t * Exp.nexp option =
+  let s = attach_init s in
   let only_final =
     match last s with Return (Some _) -> not (returns_value (skip_last s)) | _ -> false
   in

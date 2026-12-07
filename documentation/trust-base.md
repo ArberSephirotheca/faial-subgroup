@@ -166,7 +166,13 @@ loop counted its iterations from the wrong end, so `for (i = 9; i >= 0; i--)
 c++;` left `c == 1`; after a loop that multiplies or divides its variable
 the stepped variable kept its value from before the loop; and `c = 10 - c`
 counted as `c -= 10`, `c += i` as a step by a constant `i`, and `c += 1`
-as the step of `c` even when the body also set `c = 0`.
+as the step of `c` even when the body also set `c = 0`. Builds before PR #38
+had three more, on every route: a loop variable declared before the loop
+kept its value from before the loop after it (`int k = tid; for (; k < 64;
+k++) {}` left `k == tid`); if-conversion assigned the merged variables one
+after another, so a later merge read an earlier one's new value
+(`if (t < n) { n = n >> 2; c = 1; }` set `c` only where `t < n >> 2`); and
+PR #35 took `x >>= 1` of a negative `x` to round toward zero.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
@@ -196,7 +202,13 @@ as the step of `c` even when the body also set `c = 0`.
   not change (`+=`, `-=`, or `*=`, `/=`, `<<=`, `>>=` by a literal). Such a
   variable is unknown after a `break`. When the loop or the step multiplies
   or divides, its values are listed for 64 iterations at most (fewer for a
-  large factor) and unknown past them. Both can raise false alarms.
+  large factor) and unknown past them, except that a division or right
+  shift reaches its limit by step 32. A loop of at most 16 literal
+  iterations that carries another variable (an increment under a
+  condition) is unrolled. Increments under a guard `e < x`, with `x`
+  unsigned and only divided or shifted right, are exact where the guard
+  holds when the loop uses them only under it. Both can raise false
+  alarms.
 - A barrier inside a loop sends the memory check to the aligned loop
   protocol. That protocol orders a `__syncwarp` only when the call has no
   mask or a literal mask (a macro expands to one). With a named constant

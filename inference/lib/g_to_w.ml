@@ -560,7 +560,7 @@ let leaves_of (loc : Location.t) (v : split) : W.Expression.t list =
 
 let rec pointer_place (ctx : ctx) (f : func) (e : G.node) : place =
   match e with
-  | Symbol { id; name; ty; loc; values } -> (
+  | Symbol { id; name; ty; loc; values; spec_value } -> (
       match ty.qualifier.builtin with
       | Some b when G.Type.is_scalar ty -> Fixed [ builtin_scalar ctx loc b ]
       | Some b -> Fixed (List.init ty.vector (fun k -> builtin_component ctx loc b k))
@@ -580,6 +580,10 @@ let rec pointer_place (ctx : ctx) (f : func) (e : G.node) : place =
               match Hashtbl.find_opt f.params id with
               | Some (Leaves l) -> Local l
               | Some Big -> Opaque
+              (* A specialization-constant expression names its value, which
+                 every invocation shares; as a local it was per-invocation. *)
+              | None when Option.is_some spec_value -> (
+                  match value ctx f (Option.get spec_value) with Leaves l -> Fixed l | Big -> Opaque)
               | None when values <> [] -> Fixed (constant_leaves loc ty values)
               | None -> (
                   match local f ~id ~name ~loc ty with Leaves l -> Local l | Big -> Opaque))))

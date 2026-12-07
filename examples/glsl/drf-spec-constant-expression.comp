@@ -1,0 +1,10 @@
+#version 450
+// DRF: d is the same in every invocation, so each writes its own cell.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer B { int t[]; };
+layout(constant_id = 0) const int cfg = 0;
+void main() {
+  const int d = (cfg >> 20) & 0xF;
+  int x = int(gl_LocalInvocationID.x);
+  t[x + d] = x;
+}

@@ -60,6 +60,15 @@ let tests =
     (* A helper that returns early gives an unknown value. *)
     ("racy-helper-early-return.comp", [], 1);
     ("drf-helper-return-chain.comp", [], 0);
+    (* A loop variable declared before the loop has its exit value after it. *)
+    ("racy-loop-var-after-loop.comp", [], 1);
+    (* Small literal loops with a conditional increment are unrolled
+       (ExecuTorch's int8 output tile store). *)
+    ("drf-unroll-conditional-increment.comp", [], 0);
+    ("drf-unroll-store-helper.comp", [], 0);
+    (* A const local computed from a specialization constant is the same in
+       every invocation; it was an unknown local per invocation. *)
+    ("drf-spec-constant-expression.comp", [], 0);
     (* An out argument is unknown after the call. *)
     ("racy-out-parameter.comp", [], 1);
     (* So is a private global that a helper uses. *)

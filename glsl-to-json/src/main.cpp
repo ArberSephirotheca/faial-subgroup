@@ -232,6 +232,12 @@ class Exporter {
       j_.field("id", static_cast<long long>(s->getId()));
       type(s->getType());
       if (!s->getConstArray().empty()) constants(s->getConstArray());
+      // A specialization-constant expression (const int d = cfg >> 20)
+      // keeps its value as a subtree.
+      if (s->getConstSubtree() != nullptr) {
+        j_.key("spec_value");
+        node(s->getConstSubtree());
+      }
     } else if (auto* c = n->getAsConstantUnion()) {
       j_.field("node", "constant");
       type(c->getType());
