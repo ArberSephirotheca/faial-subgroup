@@ -195,9 +195,12 @@ module Make (L : Logger.Logger) = struct
         Rjson.print_error e;
         exit exit_status
 
-  let glsl_to_imp ?(block_dim = None) ?(grid_dim = None) ?(exit_status = 2)
-      ?(glsl_to_json = "glsl-to-json") ?(ignore_asserts = false) ?(macros = [])
-      ?(includes = []) (fname : string) : imp_kernel t =
+  (* A GLSL compute shader as W_lang (G_to_w), and whether it uses a
+     subgroup built-in. *)
+  type glsl = { unit_ : G_lang.t; program : W_lang.Program.t; uses_subgroup : bool }
+
+  let glsl_to_w ?(exit_status = 2) ?(glsl_to_json = "glsl-to-json")
+      ?(macros = []) ?(includes = []) (fname : string) : glsl =
     let j =
       Phase_timer.measure "inference/glsl-to-json" (fun () ->
           Glsl_to_json.glsl_to_json
@@ -210,44 +213,54 @@ module Make (L : Logger.Logger) = struct
               Result.map (fun p -> (u, p)) (G_to_w.translate u)))
     in
     match unit_and_program with
-    | Ok (u, (p, uses_subgroup)) ->
-        (* A workgroup size given by specialization constants is chosen at
-           pipeline creation, so the entry point fixes no block size; the
-           launch facts (--block-dim, its default, or --all-dims) apply. *)
-        let spec_sized = List.exists Option.is_some u.local_size_spec_id in
-        let parsed =
-          w_program_to_imp ~fixed_workgroup_size:(not spec_sized) ~block_dim
-            ~grid_dim ~ignore_asserts p
-        in
-        (* A hardware guarantee, kept under --ignore-asserts. *)
-        let parsed =
-          if uses_subgroup then
-            let axiom =
-              Imp.Stmt.Assert (Imp.Assert.make G_to_w.subgroup_axiom Global)
-            in
-            let kernels =
-              List.map
-                (fun (k : Imp.Kernel.t) ->
-                  if Imp.Kernel.is_global k then
-                    { k with code = Imp.Stmt.Seq (axiom, k.code) }
-                  else k)
-                parsed.kernels
-            in
-            { parsed with kernels }
-          else parsed
-        in
-        if spec_sized then
-          let kernels =
-            List.map
-              (fun (k : Imp.Kernel.t) ->
-                if Imp.Kernel.is_global k then { k with block_dim = None } else k)
-              parsed.kernels
-          in
-          { parsed with kernels }
-        else parsed
+    | Ok (unit_, (program, uses_subgroup)) -> { unit_; program; uses_subgroup }
     | Error e ->
         prerr_endline ("glsl: " ^ e);
         exit exit_status
+
+  let glsl_w_to_imp ?(block_dim = None) ?(grid_dim = None)
+      ?(ignore_asserts = false) (g : glsl) : imp_kernel t =
+    let u = g.unit_ and p = g.program and uses_subgroup = g.uses_subgroup in
+    (* A workgroup size given by specialization constants is chosen at
+       pipeline creation, so the entry point fixes no block size; the
+       launch facts (--block-dim, its default, or --all-dims) apply. *)
+    let spec_sized = List.exists Option.is_some u.local_size_spec_id in
+    let parsed =
+      w_program_to_imp ~fixed_workgroup_size:(not spec_sized) ~block_dim
+        ~grid_dim ~ignore_asserts p
+    in
+    (* A hardware guarantee, kept under --ignore-asserts. *)
+    let parsed =
+      if uses_subgroup then
+        let axiom =
+          Imp.Stmt.Assert (Imp.Assert.make G_to_w.subgroup_axiom Global)
+        in
+        let kernels =
+          List.map
+            (fun (k : Imp.Kernel.t) ->
+              if Imp.Kernel.is_global k then
+                { k with code = Imp.Stmt.Seq (axiom, k.code) }
+              else k)
+            parsed.kernels
+        in
+        { parsed with kernels }
+      else parsed
+    in
+    if spec_sized then
+      let kernels =
+        List.map
+          (fun (k : Imp.Kernel.t) ->
+            if Imp.Kernel.is_global k then { k with block_dim = None } else k)
+          parsed.kernels
+      in
+      { parsed with kernels }
+    else parsed
+
+  let glsl_to_imp ?(block_dim = None) ?(grid_dim = None) ?(exit_status = 2)
+      ?(glsl_to_json = "glsl-to-json") ?(ignore_asserts = false) ?(macros = [])
+      ?(includes = []) (fname : string) : imp_kernel t =
+    glsl_to_w ~exit_status ~glsl_to_json ~macros ~includes fname
+    |> glsl_w_to_imp ~block_dim ~grid_dim ~ignore_asserts
 
   let is_glsl (fname : string) : bool =
     String.ends_with ~suffix:".comp" fname
