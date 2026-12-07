@@ -6,6 +6,7 @@ module Reason = struct
     | UndefinedKernel of { path : string list }
     | UnnamedRegion of { location : Location.t; region : string }
     | WriteThroughCall of { location : Location.t }
+    | UnnamedStoreTarget of { location : Location.t }
     | UnsupportedAsyncAsm of { location : Location.t option; template : string }
 
   let to_string : t -> string = function
@@ -14,6 +15,7 @@ module Reason = struct
         "called a function that cannot be analyzed (missing function body)"
     | UnnamedRegion _ -> "unsupported field access"
     | WriteThroughCall _ -> "unsupported assignment target"
+    | UnnamedStoreTarget _ -> "unsupported assignment target"
     | UnsupportedAsyncAsm _ -> "async assembly requires lifetime-aware analysis"
 
   let hint : t -> string option = function
@@ -35,6 +37,12 @@ module Reason = struct
           "Assigning to what a function returns needs the location it returns, \
            and a function is analyzed for the value it returns. Assign through \
            the pointer or the array itself."
+    | UnnamedStoreTarget _ ->
+        Some
+          "The store goes to a member of an address that faial cannot name, \
+           such as a choice between two pointers. Analyzing the kernel without \
+           it would answer for a program with that store missing. Store \
+           through a named pointer or array."
     | UnsupportedAsyncAsm { template; _ } ->
         Some
           ("The ordinary protocol cannot discard the outstanding effects of "
@@ -47,15 +55,16 @@ module Reason = struct
     | UndefinedKernel _ -> "undefined-kernel"
     | UnnamedRegion _ -> "unnamed-region"
     | WriteThroughCall _ -> "write-through-call"
+    | UnnamedStoreTarget _ -> "unnamed-store-target"
     | UnsupportedAsyncAsm _ -> "unsupported-async-asm"
 
   let path : t -> string list = function
     | RecursiveCall { path } | UndefinedKernel { path } -> path
-    | UnnamedRegion _ | WriteThroughCall _ | UnsupportedAsyncAsm _ -> []
+    | UnnamedRegion _ | WriteThroughCall _ | UnnamedStoreTarget _ | UnsupportedAsyncAsm _ -> []
 
   let location : t -> Location.t option = function
     | RecursiveCall _ | UndefinedKernel _ -> None
-    | UnnamedRegion { location; _ } | WriteThroughCall { location } ->
+    | UnnamedRegion { location; _ } | WriteThroughCall { location } | UnnamedStoreTarget { location } ->
         Some location
     | UnsupportedAsyncAsm { location; _ } -> location
 end

@@ -621,25 +621,8 @@ module Stmt = struct
     in
     SExpr (CallExpr { func = assert_func; args = [ cond ]; ty = J_type.int })
 
-  let assigned_call ~(resolved : Expr.t -> int -> bool) :
-      t -> Location.t option =
-    let target (e : Expr.t) : Location.t option =
-      let rec spelled : Expr.t -> Location.t option = function
-        | Ident v -> Some (Variable.location (Decl_expr.name v))
-        | MemberExpr { base; _ } -> spelled base
-        | _ -> None
-      in
-      Expr.find_map
-        (function
-          | Expr.BinaryOperator
-              { opcode = "="; lhs = CallExpr { func; args; _ }; _ }
-          | Expr.BinaryOperator
-              { opcode = "="; lhs = CXXOperatorCallExpr { func; args; _ }; _ }
-            when not (resolved func (List.length args)) ->
-              Some (Option.value (spelled func) ~default:Location.empty)
-          | _ -> None)
-        e
-    in
+  (* The first expression of [s] for which [target] gives a location. *)
+  let find_target (target : Expr.t -> Location.t option) : t -> Location.t option =
     let ( ||| ) (a : Location.t option) (b : unit -> Location.t option) =
       match a with Some _ -> a | None -> b ()
     in
@@ -668,6 +651,43 @@ module Stmt = struct
           ||| fun () -> walk f.inc ||| fun () -> walk f.body
     in
     walk
+
+  let assigned_call ~(resolved : Expr.t -> int -> bool) :
+      t -> Location.t option =
+    let target (e : Expr.t) : Location.t option =
+      let rec spelled : Expr.t -> Location.t option = function
+        | Ident v -> Some (Variable.location (Decl_expr.name v))
+        | MemberExpr { base; _ } -> spelled base
+        | _ -> None
+      in
+      Expr.find_map
+        (function
+          | Expr.BinaryOperator
+              { opcode = "="; lhs = CallExpr { func; args; _ }; _ }
+          | Expr.BinaryOperator
+              { opcode = "="; lhs = CXXOperatorCallExpr { func; args; _ }; _ }
+            when not (resolved func (List.length args)) ->
+              Some (Option.value (spelled func) ~default:Location.empty)
+          | _ -> None)
+        e
+    in
+    find_target target
+
+  (* A store to a member of an address that rewriting could not name,
+     [(c ? p : q)->f = v], is still an assignment after rewriting, and no
+     later stage turns it into an access. A name, [this] included, is never
+     left here: rewriting resolves [p->f]. *)
+  let unnamed_member_store : t -> Location.t option =
+    find_target
+      (Expr.find_map (function
+        | Expr.BinaryOperator { opcode = "="; lhs = MemberExpr { base; _ }; _ }
+          when (match base with Ident _ -> false | _ -> Ty.is_array_or_pointer (Expr.to_type base)) ->
+            Some
+              (Expr.find_map
+                 (function Expr.Ident v -> Some (Variable.location (Decl_expr.name v)) | _ -> None)
+                 base
+              |> Option.value ~default:Location.empty)
+        | _ -> None))
 
   let rec to_s : t -> Indent.t list = function
     | Skip -> [ Line "skip;" ]
@@ -1745,6 +1765,23 @@ let rec rewrite_exp (c : C_lang.Expr.t) : Expr.t state =
   | UnaryOperator { child; opcode; ty } ->
       let* child = rewrite_exp child in
       return (UnaryOperator { child; opcode; ty })
+  | MemberExpr { base = (BinaryOperator _ | UnaryOperator { opcode = "&" | "*"; _ }) as base; name; ty }
+    -> (
+      (* A member of an address computed from a name, [(p + e)->f] or
+         [( *(p + e)).f], is memory: read it as the store to it is
+         written. Reading the base alone read no memory. *)
+      let* path = rewrite_member_path base name in
+      match path with
+      | Some path when Field_path.subscripts path <> [] ->
+          let a =
+            make_subscript ~path ~index:[] ~ty
+              ~location:(Variable.location (Field_path.base path)) ()
+          in
+          let* x = AccessState.add_read a in
+          return (Expr.ident ~ty:a.ty x)
+      | Some _ | None ->
+          let* base = rewrite_exp base in
+          return (MemberExpr { base; name; ty }))
   | MemberExpr { base; name; ty } ->
       let* base = rewrite_exp base in
       return (MemberExpr { base; name; ty })
@@ -1812,6 +1849,30 @@ and rewrite_member_path (base : C_lang.Expr.t) (field : string) :
   | ArraySubscriptExpr a ->
       let* s = rewrite_subscript a in
       return (Some (select ~index:s.index s.path))
+  (* [(p + e)->f], [(e + p)->f], [(p - e)->f], and [(&p[e])->f] are
+     [p[e].f] (with [-e] for the difference). Without these cases the
+     store was left as an assignment to an expression, which no later
+     stage turns into an access. *)
+  | BinaryOperator { opcode = ("+" | "-") as op; lhs; rhs; ty } -> (
+      let is_mem (e : C_lang.Expr.t) = Ty.is_array_or_pointer (C_lang.Expr.to_type e) in
+      let location =
+        match (lhs, rhs) with
+        | Ident { name; _ }, _ | _, Ident { name; _ } -> Variable.location name
+        | _ -> Location.empty
+      in
+      let subscript p e = rewrite_member_path (ArraySubscriptExpr { lhs = p; rhs = e; ty; location }) field in
+      match op with
+      | "+" when is_mem lhs && not (is_mem rhs) -> subscript lhs rhs
+      | "+" when is_mem rhs && not (is_mem lhs) -> subscript rhs lhs
+      | "-" when is_mem lhs && not (is_mem rhs) ->
+          subscript lhs (UnaryOperator { opcode = "-"; child = rhs; ty = C_lang.Expr.to_type rhs })
+      | _ -> return None)
+  | UnaryOperator { opcode = "&"; child = ArraySubscriptExpr a; _ } ->
+      let* s = rewrite_subscript a in
+      return (Some (Field_path.subscript s.index s.path |> Field_path.select field))
+  (* [( *q).f] is [q->f] when [*q] is the object itself, not a pointer. *)
+  | UnaryOperator { opcode = "*"; child; ty = t } when not (Ty.is_array_or_pointer t) ->
+      rewrite_member_path child field
   | _ -> return None
 
 and rewrite_subscript (c : C_lang.Expr.c_array_subscript) : d_subscript state =
