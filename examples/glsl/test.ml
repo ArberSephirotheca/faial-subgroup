@@ -99,6 +99,47 @@ let tests =
     ("unsupported-coopmat-spec-size.comp", [], 2);
   ]
 
+(* With --subgroup-size, a kernel that reaches a subgroup barrier or
+   collective takes the subgroup route (Vulkan target): its report must
+   contain the given line. A collective or subgroup barrier that part of a
+   subgroup reaches is partial participation (exit 1), whatever the memory
+   verdict. *)
+let sg = [ "--subgroup-size=32" ]
+
+let subgroup_tests =
+  [
+    (* A subgroup barrier orders the invocations of one subgroup. *)
+    ("drf-subgroup-barrier.comp", sg, 0, "drf_full: drf");
+    ("racy-subgroup-barrier.comp", sg, 1, "mem_drf: not_drf");
+    ("drf-subgroup-barrier-uniform-branch.comp", sg, 0, "drf_full: drf");
+    ("racy-subgroup-barrier-skipped.comp", sg, 1, "mem_drf: not_drf");
+    ("racy-subgroup-barrier-skipped.comp", [], 1, "data-race");
+    ("racy-subgroup-barrier-divergent.comp", sg, 1, "mem_drf: not_drf");
+    ("racy-subgroup-barrier-partial.comp", sg, 1, "mem_drf: not_drf");
+    ( "racy-subgroup-barrier-partial.comp", sg, 1,
+      "subgroup_barrier control_depth=1 outcome=partial_participation" );
+    (* A barrier in a loop sends the memory check to the loop protocol,
+       split by gl_SubgroupID. *)
+    ("drf-subgroup-barrier-loop.comp", sg, 0, "drf_full: drf");
+    ("racy-subgroup-barrier-loop.comp", sg, 1, "mem_drf: not_drf");
+    (* Collectives. *)
+    ("drf-subgroup-add-vec4.comp", sg, 0, "drf_full: drf");
+    ("drf-subgroup-operations.comp", sg, 0, "drf_full: drf");
+    ("drf-subgroup-uniform-reduce.comp", sg, 0, "drf_full: drf");
+    ("drf-subgroup-shuffle-xor-loop.comp", sg, 0, "drf_full: drf");
+    ("partial-subgroup-add-lane-branch.comp", sg, 1, "drf_full: partial_participation");
+    ("partial-subgroup-add-lane-branch.comp", [], 0, "is DRF");
+    ("partial-subgroup-ballot-after-return.comp", sg, 1, "drf_full: partial_participation");
+    ("partial-subgroup-add-lane-loop.comp", sg, 1, "drf_full: partial_participation");
+    (* A collective's value is unknown. *)
+    ("racy-subgroup-broadcast-index.comp", sg, 1, "mem_drf: not_drf");
+    ("racy-subgroup-shuffle-index.comp", sg, 1, "mem_drf: not_drf");
+    ("racy-subgroup-shuffle-index.comp", [], 1, "data-race");
+    ("alarm-subgroup-shuffle-xor-index.comp", sg, 1, "mem_drf: not_drf");
+    (* A kernel without subgroup operations stays on the ordinary route. *)
+    ("drf-saxpy.comp", sg, 0, "is DRF");
+  ]
+
 let unsupported : Fpath.t list = [] |> List.map (fun x -> Fpath.(v "." / x))
 
 (* ---- Testing-specific code ----- *)
@@ -110,10 +151,14 @@ let faial_drf ?(args = []) (fname : Fpath.t) : Subprocess.t =
     (Fpath.to_string faial_drf_path)
     (args @ [ fname |> Fpath.to_string ])
 
+let all_tests : (string * string list * int * string) list =
+  List.map (fun (x, args, status) -> (x, args, status, "")) tests
+  @ subgroup_tests
+
 let used_files : Fpath.Set.t =
-  tests
+  all_tests
   (* get just the filenames as paths *)
-  |> List.map (fun (x, _, _) -> Fpath.(v "." / x))
+  |> List.map (fun (x, _, _, _) -> Fpath.(v "." / x))
   (* convert to a set *)
   |> Fpath.Set.of_list
 
@@ -142,12 +187,12 @@ let () =
   print_endline "Checking examples for DRF:";
   print_endline (Parallel.test_jobs_banner ());
   Stdlib.flush_all ();
-  tests
-  |> Parallel.map ~jobs (fun (filename, args, _) ->
+  all_tests
+  |> Parallel.map ~jobs (fun (filename, args, _, _) ->
          Phase_timer.time_it (fun () ->
              faial_drf ~args (v filename) |> Subprocess.run_split))
-  |> List.combine tests
-  |> List.iter (fun ( (filename, args, expected_status),
+  |> List.combine all_tests
+  |> List.iter (fun ( (filename, args, expected_status, expected_line),
                       (elapsed, (given : Subprocess.Completed2.t)) ) ->
       let str_args = if args = [] then "" else String.concat " " args ^ " " in
       let bullet =
@@ -158,7 +203,11 @@ let () =
         | _ -> "?:     "
       in
       print_string (bullet ^ "faial-drf " ^ str_args ^ filename);
-      (if given.status = Unix.WEXITED expected_status then
+      let has_line =
+        expected_line = ""
+        || Common.contains ~substring:expected_line given.stdout
+      in
+      (if given.status = Unix.WEXITED expected_status && has_line then
          Printf.printf " ✔ %.2fs\n" elapsed
        else
          let exit_code = Subprocess.exit_code given.status |> string_of_int in
@@ -170,6 +219,7 @@ let () =
          print_endline
            ("ERROR: Expected return code "
            ^ string_of_int expected_status
+           ^ (if expected_line = "" then "" else " and the line \"" ^ expected_line ^ "\"")
            ^ " but got " ^ exit_code);
          exit 1);
       Stdlib.flush_all ());

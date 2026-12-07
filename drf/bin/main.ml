@@ -201,8 +201,10 @@ let main =
       & opt (some conv_subgroup_size) None
       & info [ "subgroup-size" ] ~docv:"N"
           ~doc:
-            "Use explicit CUDA x-contiguous subgroup configuration for \
-             subgroup/matrix analysis.")
+            "Run the subgroup/matrix analysis with subgroups of $(docv) \
+             threads: CUDA warps of $(docv) consecutive thread ids, or for \
+             GLSL the Vulkan subgroups (equal gl_SubgroupID) with \
+             gl_SubgroupSize = $(docv).")
   and+ grid_dim =
     let d = Gv_parser.default_grid_dim |> Dim3.to_string in
     let doc =

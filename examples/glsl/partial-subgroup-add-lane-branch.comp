@@ -1,0 +1,18 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// Only lanes below 16 reach subgroupAdd, so it sums over those lanes only:
+// partial participation. The stores do not race: lane 0 of each subgroup
+// stores at the subgroup's id.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0) readonly buffer In { uint x[]; };
+layout(set = 0, binding = 1) writeonly buffer Out { uint sums[]; };
+void main() {
+  uint s = 0u;
+  if (gl_SubgroupInvocationID < 16u) {
+    s = subgroupAdd(x[gl_GlobalInvocationID.x]);
+  }
+  if (gl_SubgroupInvocationID == 0u) {
+    sums[gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID] = s;
+  }
+}

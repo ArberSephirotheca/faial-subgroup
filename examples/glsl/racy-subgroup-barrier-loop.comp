@@ -1,0 +1,17 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+// Without a second barrier, the write of the next iteration races with a
+// neighbor's read in this iteration, in the same subgroup.
+layout(local_size_x = 256) in;
+shared uint s[1024];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint base = gl_SubgroupID * 64u;
+  uint acc = 0u;
+  for (uint i = 0u; i < 4u; i++) {
+    s[base + gl_SubgroupInvocationID] = gl_LocalInvocationID.x + i;
+    subgroupBarrier();
+    acc += s[base + (gl_SubgroupInvocationID + 1u) % gl_SubgroupSize];
+  }
+  data[gl_GlobalInvocationID.x] = acc;
+}

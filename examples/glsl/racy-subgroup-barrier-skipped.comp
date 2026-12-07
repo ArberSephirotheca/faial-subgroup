@@ -1,0 +1,17 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+// The barrier is under a condition that is uniform (a push constant) but can
+// be false: then nothing orders the write of one lane before the read of its
+// neighbor in the same subgroup.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform Params { uint sync; };
+shared uint s[1024];
+layout(set = 0, binding = 0) buffer Out { uint data[]; };
+void main() {
+  uint base = gl_SubgroupID * 64u;
+  s[base + gl_SubgroupInvocationID] = gl_LocalInvocationID.x;
+  if (sync != 0u) {
+    subgroupBarrier();
+  }
+  data[gl_GlobalInvocationID.x] = s[base + (gl_SubgroupInvocationID + 1u) % gl_SubgroupSize];
+}
