@@ -203,7 +203,12 @@ kept its value from before the loop after it (`int k = tid; for (; k < 64;
 k++) {}` left `k == tid`); if-conversion assigned the merged variables one
 after another, so a later merge read an earlier one's new value
 (`if (t < n) { n = n >> 2; c = 1; }` set `c` only where `t < n >> 2`); and
-PR #35 took `x >>= 1` of a negative `x` to round toward zero.
+PR #35 took `x >>= 1` of a negative `x` to round toward zero. On the CUDA
+subgroup route, builds before PR #39 took a memory-ordering barrier under a
+condition that is uniform in the warp but can be false to separate the
+phases before and after it: `if (c) __syncwarp();` with a parameter `c`
+hid a race on the side where `c` is false. Such a barrier now sends the
+memory check to the protocol, which follows each side.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
@@ -236,11 +241,6 @@ PR #35 took `x >>= 1` of a negative `x` to round toward zero.
   under control not uniform in the subgroup makes every site in it
   `partial_participation`. A switch, an image store statement, and an
   invocation terminated in a helper are rejected with exit code 2.
-- CUDA subgroup route: a `__syncwarp` under a condition that is uniform in
-  the warp but can be false still separates the phases before and after
-  the condition, so a race between them when the condition is false goes
-  unreported (`if (c) __syncwarp();` with a parameter `c`). This is a known
-  missed race, not yet fixed.
 - A helper's value is exact when its returns sit in branches; after a
   return in a loop it is unknown. A variable that a branch assigns is
   unknown after the branch when its value there passes 512 expression

@@ -1293,12 +1293,14 @@ let run (a : t) : App_analysis.t list =
     in
     let vulkan = SM.Target_config.is_vulkan kernel.target_config in
     (* The phases of the memory check are exact only for barriers that every
-       thread reaches once. On the Vulkan target, a memory-ordering barrier
-       under a condition (or after a return) sends the memory check to the
-       protocol, whose phase analysis follows each side of a condition. *)
+       thread reaches once. A memory-ordering barrier under a condition (or
+       after a return) sends the memory check to the protocol, whose phase
+       analysis follows each side of a condition. The phases took a
+       [__syncwarp] under a uniform condition that can be false to order
+       the code around it ([if (c) __syncwarp();] with a parameter [c]), so
+       a race when [c] is false went unreported. *)
     let conditional_barrier =
-      vulkan
-      && List.exists
+      List.exists
            (function
              | SM.Stmt.Workgroup_barrier barrier | SM.Stmt.Subgroup_barrier barrier
                ->
