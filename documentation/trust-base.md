@@ -131,7 +131,10 @@ if (c > 2) y[0] = t;` was DRF). Builds before PR #28 took the values of a
 loop that multiplies or divides its variable to be the powers of the step,
 so a loop from a start that is not one missed values: `for (s = 6; s > 0;
 s >>= 1)` never had `s == 3`, nor did a halving loop from `blockDim.x / 2`
-with 48 threads.
+with 48 threads. Builds before PR #29 left no access for a member reached
+through an address computed from a name: a store or read of `(r + i)->a`,
+`(*r).a`, or `(&r[i])->a`. A store to a member of an address faial cannot
+name, `(c ? r : q)->a`, is now rejected (`unnamed-store-target`).
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

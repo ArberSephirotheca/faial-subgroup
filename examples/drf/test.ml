@@ -257,6 +257,15 @@ let tests =
     ("racy-halving-loop-symbolic.cu", [], 1);
     ("drf-halving-loop-pow2.cu", [], 0);
     ("drf-bitonic-xor.cu", [ "--block-dim=256" ], 0);
+    (* A member reached through an address computed from a name,
+       [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
+       of it left no access. A target faial cannot name is rejected. *)
+    ("racy-pointer-sum-member-store.cu", [], 1);
+    ("racy-pointer-sum-member-read.cu", [], 1);
+    ("racy-deref-member-store.cu", [], 1);
+    ("racy-address-of-member-store.cu", [], 1);
+    ("drf-pointer-sum-member.cu", [], 0);
+    ("unsupported-member-of-choice.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)

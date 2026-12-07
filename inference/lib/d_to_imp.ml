@@ -1805,7 +1805,13 @@ module Make (L : Logger) = struct
                   Context.lookup_sig func arg_count ctx |> returns_location)
                 k.code
               |> Option.map (fun location ->
-                     Imp.Rejected_kernel.Reason.WriteThroughCall { location }));
+                     Imp.Rejected_kernel.Reason.WriteThroughCall { location })
+              |> (function
+                   | Some r -> Some r
+                   | None ->
+                       D_lang.Stmt.unnamed_member_store k.code
+                       |> Option.map (fun location ->
+                              Imp.Rejected_kernel.Reason.UnnamedStoreTarget { location })));
       } )
 
   let parse_program ?(policy = Opaque_call_policy.default)
