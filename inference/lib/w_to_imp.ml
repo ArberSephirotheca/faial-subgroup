@@ -778,6 +778,22 @@ module Statements = struct
                   return (Infer_stmt.Return e)))
         | Break -> Some Break
         | Continue -> Some Continue
+        (* A subgroup collective reads its operands (and a gather its lane)
+           and gives an unknown value, a new one each time it runs. *)
+        | SubgroupBallot { result; _ }
+        | SubgroupGather { result; _ }
+        | SubgroupCollectiveOperation { result; _ } ->
+            let lane =
+              match s with
+              | SubgroupGather { mode; _ } ->
+                  Option.to_list (W_lang.GatherMode.expression mode)
+              | _ -> []
+            in
+            Some
+              (Infer_stmt.seq
+                 (Expressions.reads (W_lang.Statement.expressions s @ lane))
+                 (Infer_stmt.Decl
+                    { var = result.var; ty = W_lang.Type.to_ty result.ty; init = None }))
         | _ -> None
       in
       match r with

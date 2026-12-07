@@ -19,8 +19,9 @@
    - coopMatLoad and coopMatStore touch a whole tile: see [coopmat_access].
      A cooperative matrix value is an unknown scalar.
    - barrier() is a workgroup barrier and subgroupBarrier() a subgroup
-     barrier. Memory barriers order nothing; subgroup operations give
-     unknown values.
+     barrier. Memory barriers order nothing. A subgroup collective becomes
+     W_lang collective statements, whose results W_to_imp gives unknown
+     values (see [subgroup]).
    - A user call or an atomic inside an expression is hoisted into a statement
      before it. A switch becomes a chain of ifs.
    - An operation that is neither modeled nor known to be free of memory
@@ -501,6 +502,65 @@ let atomic_function : string -> W.AtomicFunction.t option = function
 
 let is_subgroup_op (op : string) : bool = String.starts_with ~prefix:"EOpSubgroup" op
 
+(* The subgroup operations that read only the calling invocation's
+   arguments (a ballot value and its own lane): pure, with an unknown value. *)
+let is_local_subgroup_op (op : string) : bool =
+  List.mem op
+    [
+      "EOpSubgroupInverseBallot"; "EOpSubgroupBallotBitExtract"; "EOpSubgroupBallotBitCount";
+      "EOpSubgroupBallotInclusiveBitCount"; "EOpSubgroupBallotExclusiveBitCount";
+      "EOpSubgroupBallotFindLSB"; "EOpSubgroupBallotFindMSB";
+    ]
+
+(* subgroupAdd, subgroupInclusiveMin, subgroupAll, ...: the W_lang operation
+   and whether it reduces or scans. *)
+let subgroup_reduction (op : string) : (W.SubgroupOperation.t * W.CollectiveOperation.t) option =
+  let after prefix =
+    if String.starts_with ~prefix op then
+      Some (String.sub op (String.length prefix) (String.length op - String.length prefix))
+    else None
+  in
+  let base, kind =
+    match (after "EOpSubgroupInclusive", after "EOpSubgroupExclusive", after "EOpSubgroup") with
+    | Some b, _, _ -> (b, W.CollectiveOperation.InclusiveScan)
+    | None, Some b, _ -> (b, ExclusiveScan)
+    | None, None, Some b -> (b, Reduce)
+    | None, None, None -> ("", Reduce)
+  in
+  let op : W.SubgroupOperation.t option =
+    match (base, kind) with
+    | "All", Reduce -> Some All
+    | "Any", Reduce -> Some Any
+    | "Add", _ -> Some Add
+    | "Mul", _ -> Some Mul
+    | "Min", _ -> Some Min
+    | "Max", _ -> Some Max
+    | "And", _ -> Some And
+    | "Or", _ -> Some Or
+    | "Xor", _ -> Some Xor
+    | _ -> None
+  in
+  Option.map (fun op -> (op, kind)) op
+
+(* subgroupBroadcast, subgroupShuffle, ...: the W_lang gather mode, given its
+   lane, mask, or delta argument. *)
+let subgroup_gather (op : string) : (W.Expression.t option -> W.GatherMode.t option) =
+ fun lane ->
+  match (op, lane) with
+  | "EOpSubgroupBroadcastFirst", None -> Some BroadcastFirst
+  | "EOpSubgroupBroadcast", Some e -> Some (Broadcast e)
+  | "EOpSubgroupShuffle", Some e -> Some (Shuffle e)
+  | "EOpSubgroupShuffleXor", Some e -> Some (ShuffleXor e)
+  | "EOpSubgroupShuffleUp", Some e -> Some (ShuffleUp e)
+  | "EOpSubgroupShuffleDown", Some e -> Some (ShuffleDown e)
+  | _ -> None
+
+(* The name a subgroup operation's result carries ("subgroupAdd"), which the
+   subgroup route reports. *)
+let subgroup_label (op : string) : string =
+  let s = if String.starts_with ~prefix:"EOp" op then String.sub op 3 (String.length op - 3) else op in
+  if s = "" then "subgroup" else String.uncapitalize_ascii s
+
 (* ---- Places ---- *)
 
 (* A location in memory. Every access to a memory global carries exactly
@@ -716,6 +776,8 @@ and value (ctx : ctx) (f : func) (e : G.node) : split =
   | Binary { op = "EOpComma"; left; right; _ } ->
       statement_effects ctx f left;
       value ctx f right
+  | Binary { op; left; right; ty; loc } when is_subgroup_op op -> subgroup ctx f ~op ~args:[ left; right ] ~ty ~loc
+  | Unary { op; operand; ty; loc } when is_subgroup_op op -> subgroup ctx f ~op ~args:[ operand ] ~ty ~loc
   | Binary { op; left; right; ty; loc } -> (
       match binary_op op with
       | Some bop ->
@@ -795,8 +857,7 @@ and value (ctx : ctx) (f : func) (e : G.node) : split =
       value_of_place ctx f loc (Mems [ m ])
   | Aggregate { op = "EOpTextureQuerySize" | "EOpTextureQueryLevels" | "EOpTextureQuerySamples" | "EOpImageQuerySize" | "EOpImageQuerySamples"; ty; loc; _ } ->
       unknown_value loc ty []
-  | Aggregate { op; args; ty; loc; _ } when is_subgroup_op op ->
-      unknown_value loc ty (List.concat_map (fun a -> match value ctx f a with Leaves l -> l | Big -> []) args)
+  | Aggregate { op; args; ty; loc; _ } when is_subgroup_op op -> subgroup ctx f ~op ~args ~ty ~loc
   | Aggregate { op; args; ty; loc; _ } when op = "EOpAny" || op = "EOpAll" ->
       let l = List.concat_map (fun a -> leaves_of loc (value ctx f a)) args in
       let join : W.BinaryOperator.t = if op = "EOpAny" then LogicalOr else LogicalAnd in
@@ -832,6 +893,82 @@ and unknown_value (loc : Location.t) (ty : G.Type.t) (args : W.Expression.t list
   match leaves ty with
   | ls -> Leaves (List.map (fun l -> unknown ~ty:(Types.tr ~loc l.lty) args) ls)
   | exception Too_big -> Big
+
+(* A GLSL subgroup operation, scalar or vector, of any element type. A
+   collective becomes one W_lang collective statement per leaf of its result,
+   which W_to_imp gives an unknown value: subgroupAdd and its scans, the
+   votes, the broadcasts and shuffles, and subgroupBallot. Another collective
+   (subgroupElect, clustered, quad, partitioned, rotate) becomes a gather from
+   an unknown lane of an unknown value, so the subgroup route still checks
+   who reaches it; subgroupAllEqual is a vote on an unknown predicate. An
+   operation on the calling invocation's own ballot value is an unknown
+   value. None is rejected. *)
+and subgroup (ctx : ctx) (f : func) ~(op : string) ~(args : G.node list) ~(ty : G.Type.t)
+    ~(loc : Location.t) : split =
+  ctx.subgroup := true;
+  let argv = List.map (fun a -> match value ctx f a with Leaves l -> l | Big -> [ unknown [] ]) args in
+  let all = List.concat argv in
+  if is_local_subgroup_op op then unknown_value loc ty all
+  else
+    match leaves ty with
+    | exception Too_big -> unknown_value loc ty all
+    | ls ->
+        let label = subgroup_label op in
+        let result (kind : W.IdentKind.t) (l : leaf) : W.Ident.t =
+          { var = Variable.set_location loc (fresh ctx label); ty = Types.tr ~loc l.lty; kind }
+        in
+        (* The operand of leaf [k]: a scalar operand serves every leaf. *)
+        let data (k : int) : W.Expression.t =
+          match argv with
+          | ([ x ] :: _) -> x
+          | (l :: _) -> (match List.nth_opt l k with Some x -> x | None -> unknown l)
+          | [] -> unknown []
+        in
+        let scalar_arg (i : int) : W.Expression.t option =
+          match List.nth_opt argv i with Some [ x ] -> Some x | Some l -> Some (unknown l) | None -> None
+        in
+        let each (make : int -> W.Ident.t -> W.Statement.t) (kind : W.IdentKind.t) : split =
+          Leaves
+            (List.mapi
+               (fun k l ->
+                 let r = result kind l in
+                 emit f (make k r);
+                 W.Expression.Ident r)
+               ls)
+        in
+        let opaque () : split =
+          (* A gather from an unknown lane: its value is unknown and differs
+             between invocations. *)
+          each
+            (fun k r ->
+              W.Statement.SubgroupGather
+                { mode = Shuffle (unknown ~ty:u32 []); argument = unknown ~ty:r.ty (all @ [ data k ]); result = r })
+            SubgroupOperationResult
+        in
+        match (op, subgroup_reduction op, subgroup_gather op (scalar_arg 1)) with
+        | "EOpSubgroupBallot", _, _ -> (
+            (* One ballot: its first component is the result, the others are
+               unknown values of it. *)
+            match ls with
+            | first :: rest ->
+                let r = result SubgroupBallotResult first in
+                let predicate = match argv with [ [ p ] ] -> Some p | _ -> Some (unknown ~ty:W.Type.bool all) in
+                emit f (SubgroupBallot { result = r; predicate });
+                Leaves (Ident r :: List.map (fun l -> unknown ~ty:(Types.tr ~loc l.lty) [ W.Expression.Ident r ]) rest)
+            | [] -> unknown_value loc ty all)
+        | "EOpSubgroupAllEqual", _, _ ->
+            each
+              (fun _ r ->
+                SubgroupCollectiveOperation
+                  { op = All; collective_op = Reduce; argument = unknown ~ty:W.Type.bool all; result = r })
+              SubgroupOperationResult
+        | _, Some (sop, cop), _ when List.length args = 1 ->
+            each
+              (fun k r -> SubgroupCollectiveOperation { op = sop; collective_op = cop; argument = data k; result = r })
+              SubgroupOperationResult
+        | _, _, Some mode when List.length args = (match mode with BroadcastFirst -> 1 | _ -> 2) ->
+            each (fun k r -> SubgroupGather { mode; argument = data k; result = r }) SubgroupOperationResult
+        | _ -> opaque ()
 
 and convert (ty : G.Type.t) (x : W.Expression.t) : W.Expression.t =
   match Types.scalar ty.basic with

@@ -41,6 +41,11 @@ let tests =
     ("racy-subgroup-barrier-divergent.comp", [ "--assume=gl_SubgroupSize <= 64" ], 1);
     ("racy-subgroup-barrier-partial.comp", [ "--assume=gl_SubgroupSize <= 64" ], 1);
     ("drf-subgroup-barrier-uniform-branch.comp", [ "--assume=gl_SubgroupSize <= 64" ], 0);
+    (* Every subgroup operation, scalar or vector, of any element type, gives
+       an unknown value; none is rejected. *)
+    ("drf-subgroup-operations.comp", [], 0);
+    ("drf-subgroup-add-vec4.comp", [], 0);
+    ("racy-subgroup-broadcast-index.comp", [], 1);
     (* Images and textures are arrays indexed by the coordinate. *)
     ("drf-image-store.comp", [], 0);
     ("racy-image-store-column.comp", [], 1);
