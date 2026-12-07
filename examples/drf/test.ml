@@ -266,6 +266,10 @@ let tests =
     ("racy-address-of-member-store.cu", [], 1);
     ("drf-pointer-sum-member.cu", [], 0);
     ("unsupported-member-of-choice.cu", [], 1);
+    (* Each block has its own copy of a shared array: two blocks that read
+       one cell can read different values. *)
+    ("racy-shared-value-across-blocks.cu", [ "--grid-level"; "--grid-dim=4" ], 1);
+    ("drf-shared-value-as-data.cu", [ "--grid-level"; "--grid-dim=4" ], 0);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
