@@ -13,6 +13,12 @@ let compile ?(rules = Idiom_rewrite.all) ?infer_cond_bound
   let arrays = Scoped.Kernel.array_map k in
   let resolved =
     k.code
+    (* An assignment in a loop changes the variable after the loop, so
+       [fix_assigns] makes it unknown there. It matches an assignment to
+       its variable by name, so it runs before [vars_distinct] gives the
+       assignment in the loop body a fresh name; after that rename the
+       code after the loop read the value from before the loop. *)
+    |> Scoped.Code.fix_assigns
     (* Pointer resolution substitutes an open expression into an already
        built scope, so the binders have to be distinct before it runs, and
        it has to run before [filter_locs] deletes the accesses whose array
@@ -31,7 +37,6 @@ let compile ?(rules = Idiom_rewrite.all) ?infer_cond_bound
     |> Scoped.Code.filter_locs array_set
        (* Remove unknown arrays *)
     |> Scoped.Code.bind_uniform_reads
-    |> Scoped.Code.fix_assigns
     (* Inline local variable assignment and ensure variables are distinct*)
     |> Encode_assigns.from_scoped ?infer_cond_bound
          (ParameterList.to_set k.parameters)

@@ -241,6 +241,14 @@ let tests =
        reassigned return variable went unreported. *)
     ("racy-helper-reassigned-return.cu", [], 1);
     ("drf-helper-assigned-return.cu", [], 0);
+    (* A variable assigned in a loop is unknown after the loop, also in an
+       inlined helper. The renaming of the assignment in the loop body hid
+       it, and the code after the loop read the value from before. *)
+    ("racy-loop-assign-for.cu", [], 1);
+    ("racy-loop-assign-while.cu", [], 1);
+    ("racy-loop-assign-helper.cu", [], 1);
+    ("drf-loop-assign.cu", [], 0);
+    ("drf-loop-assign-helper.cu", [], 0);
     (* A data-race that uses aliasing and templated arrays *)
     ("racy-template-alias.cu", [], 1);
     (* A data-race that uses aliasing and templated arrays *)
