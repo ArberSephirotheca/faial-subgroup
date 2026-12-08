@@ -235,6 +235,18 @@ let c_expr_compound (ty : Ty.t) (lhs : c_expr) (opcode : string)
   BinaryOperator
     { ty; opcode = "="; lhs; rhs = BinaryOperator { ty; opcode; lhs; rhs } }
 
+(* [i++] is [(i = i + 1) - 1] and [i--] is [(i = i - 1) + 1]: the
+   assignment, then the old value. Where the value goes unused (a statement,
+   a loop's increment), only the assignment remains, the shape the loop
+   inference reads. *)
+let rec c_expr_drop_value : c_expr -> c_expr = function
+  | BinaryOperator
+      { opcode = "+" | "-"; lhs = BinaryOperator { opcode = "="; _ } as a; rhs = IntegerLiteral 1; _ } ->
+      a
+  | BinaryOperator { opcode = ","; lhs; rhs; ty } ->
+      BinaryOperator { opcode = ","; lhs = c_expr_drop_value lhs; rhs = c_expr_drop_value rhs; ty }
+  | e -> e
+
 let c_attr (k : string) : string = "__attribute__((" ^ k ^ "))"
 let c_attr_shared = c_attr "shared"
 let c_attr_global = c_attr "global"

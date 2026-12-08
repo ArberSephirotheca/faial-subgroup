@@ -2709,7 +2709,7 @@ let rec rewrite_stmt (s : C_lang.Stmt.t) : Stmt.t =
   | DefaultStmt s -> DefaultStmt (rewrite_stmt s)
   | SExpr e ->
       run
-        (let* e = rewrite_exp e in
+        (let* e = rewrite_exp (C_lang.Expr.drop_value e) in
          add (SExpr e))
   | AsmStmt a ->
       let rewrite_operand (op : C_lang.Expr.t Asm.operand) : Expr.t Asm.operand state =

@@ -387,6 +387,13 @@ let tests =
     ("unsupported-pointer-to-sub-struct.cu", [], 1);
     ("unsupported-reference-param-member-barrier.cu", [], 1);
     ("unsupported-method-barrier.cu", [], 1);
+    (* A postfix [++] or [--] whose value is used gives the old value
+       ([cu-to-json] marks the form); it gave the new one. *)
+    ("racy-postfix-decrement-in-index.cu", [], 1);
+    ("racy-postfix-increment-in-index.cu", [], 1);
+    ("racy-postfix-in-loop-condition.cu", [], 1);
+    ("drf-prefix-decrement-in-index.cu", [], 0);
+    ("drf-postfix-counter.cu", [], 0);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)
