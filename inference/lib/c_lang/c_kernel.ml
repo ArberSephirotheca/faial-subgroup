@@ -200,6 +200,13 @@ let parse ?(qualifier = []) (type_params : Ty_param.t list)
      | None -> qualifier
    in
    let* inner = with_field "inner" cast_list o in
+   (* A documentation comment, [/** ... */], is a child of the declaration
+      it describes. It is not a body: counted as one, a declaration became
+      a function with an empty body, whose calls then did nothing, and a
+      second kernel of the same name. *)
+   let inner =
+     List.filter (fun j -> not (j_filter_kind (String.ends_with ~suffix:"Comment") j)) inner
+   in
    let attrs, inner =
      inner |> List.partition (j_filter_kind (String.ends_with ~suffix:"Attr"))
    in

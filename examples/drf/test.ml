@@ -402,6 +402,13 @@ let tests =
     ("unsupported-static-local-in-helper.cu", [], 1);
     ("drf-static-local-table.cu", [], 0);
     ("drf-static-local-atomic-counter.cu", [], 0);
+    (* A documentation comment on a declaration is not a body: the
+       declaration became a function with an empty body, whose calls did
+       nothing, and a second kernel of the same name. With --subgroup-size,
+       both routes now number same-named kernels the same way. *)
+    ("unsupported-commented-prototype.cu", [], 1);
+    ("drf-commented-kernel-declaration.cu", [ "--subgroup-size=32" ], 0);
+    ("unsupported-same-name-subgroup-route.cu", [ "--subgroup-size=32" ], 1);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)

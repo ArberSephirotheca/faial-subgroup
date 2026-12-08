@@ -2878,3 +2878,56 @@ let rewrite_def (d : C_lang.Def.t) : Def.t =
   | LaunchParam lp -> LaunchParam lp
 
 let rewrite_program : C_lang.Program.t -> Program.t = List.map rewrite_def
+
+(* Give each [__global__] kernel a name of its own, in source order: the
+   first keeps its label, a later one with the same label gets [_2], [_3],
+   and so on. Every route reads the program after this step, so a kernel has
+   one name on all of them, whether a route checks it or rejects it. The
+   launch wrappers come back under their new names. *)
+let uniquify_global_kernel_names ~(launch_wrappers : Stage0.Common.StringSet.t)
+    (program : Program.t) : Program.t * Stage0.Common.StringSet.t =
+  let initial =
+    List.fold_left
+      (fun names -> function
+        | Def.Kernel kernel when Kernel.is_global kernel ->
+            Stage0.Common.StringSet.add (Kernel.label kernel) names
+        | Def.Kernel _ | Declaration _ | Typedef _ | Enum _
+        | LaunchParam _ | Prototype _ | Record _ | UsingNamespace _ ->
+            names)
+      Stage0.Common.StringSet.empty program
+  in
+  let used = ref Stage0.Common.StringSet.empty in
+  let renamed_wrappers = ref Stage0.Common.StringSet.empty in
+  let program =
+    List.map
+      (function
+        | Def.Kernel kernel when Kernel.is_global kernel ->
+            let original = Kernel.label kernel in
+            let name =
+              if not (Stage0.Common.StringSet.mem original !used) then original
+              else
+                let rec fresh suffix =
+                  let candidate = Printf.sprintf "%s_%d" original suffix in
+                  if
+                    Stage0.Common.StringSet.mem candidate !used
+                    || Stage0.Common.StringSet.mem candidate initial
+                  then fresh (suffix + 1)
+                  else candidate
+                in
+                fresh 2
+            in
+            used := Stage0.Common.StringSet.add name !used;
+            if Stage0.Common.StringSet.mem original launch_wrappers then
+              renamed_wrappers := Stage0.Common.StringSet.add name !renamed_wrappers;
+            if name = original then Def.Kernel kernel
+            else
+              Def.Kernel
+                {
+                  kernel with
+                  id =
+                    { kernel.id with name; qualifier = []; template_args = [] };
+                }
+        | def -> def)
+      program
+  in
+  (program, !renamed_wrappers)

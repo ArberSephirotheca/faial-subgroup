@@ -260,6 +260,11 @@ variable per thread, so a race through it went unreported. A kernel that
 writes one (a store, an increment, a method call on it, or its address
 taken) is now rejected; a static local that is only read, such as a lookup
 table, is accepted, and an atomic on one is an atomic on one shared cell.
+Builds before PR #47 read a declaration that carries a documentation
+comment (`/** ... */ __device__ void put(int *p, int v);`) as a function
+with an empty body, so a call to a function defined elsewhere did nothing
+and a race through it went unreported; such a call is now rejected as a
+missing function body, as one without the comment was.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
