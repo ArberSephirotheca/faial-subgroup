@@ -19,37 +19,6 @@ type kernel =
   | Ordinary_kernel of Protocols.Kernel.t
   | Subgroup_kernel of subgroup_kernel
 
-let needs_complete_memory_check (subgroup : Subgroup_source.subgroup_kernel)
-    (protocol : Protocols.Kernel.t) : bool =
-  let storage = ref Variable.Map.empty in
-  Code.exists
-    (function
-      | Code.Access access ->
-          let matching =
-            List.filter
-              (fun (memory : Subgroup_source.ordinary_memory_effect) ->
-                Option.map Location.to_string memory.site.location
-                  = Some (Location.to_string (Access.location access))
-                && Access.Mode.is_write memory.access.mode
-                   = Access.Mode.is_write access.mode)
-              subgroup.ordinary_memory_effects
-          in
-          begin match matching with
-          | [] -> true
-          | memory :: rest ->
-              let array = memory.access.array in
-              let previous = Variable.Map.find_opt access.array !storage in
-              storage := Variable.Map.add access.array array !storage;
-              List.exists
-                (fun (other : Subgroup_source.ordinary_memory_effect) ->
-                  not (Variable.equal array other.access.array)) rest
-              ||
-              Option.fold ~none:false
-                ~some:(fun prior -> not (Variable.equal prior array)) previous
-          end
-      | _ -> false)
-    protocol.code
-
 let kernel_name : kernel -> string = function
   | Ordinary_kernel kernel -> Protocols.Kernel.name kernel
   | Subgroup_kernel kernel -> kernel.subgroup.matrix_kernel.name
@@ -1020,7 +989,9 @@ let run (a : t) : App_analysis.t list =
       App_analysis.ordinary =
     let report =
       kernel |> translate arch options
-      |> Symbexp.translate ~memory_model:options.memory_model arch
+      |> Symbexp.translate
+           ~memory_model:{ options.memory_model with block_dim = options.block_dim }
+           arch
       |> Symbexp.add_rel_index (N_rel.Le Signedness.Signed) options.le_index
       |> Symbexp.add_rel_index (N_rel.Ge Signedness.Signed) options.ge_index
       |> Symbexp.add_rel_index N_rel.Eq options.eq_index
@@ -1324,13 +1295,15 @@ let run (a : t) : App_analysis.t list =
         Subgroup_solver.resolve_repeated_site_with_loop_protocol ~protocol
           primary_memory
       else if Subgroup_solver.memory_verdict primary_memory = Subgroup_solver.Memory_drf
-              && (vulkan || needs_complete_memory_check subgroup routed.loop_protocol)
       then
-        (* The source collector can omit memory-only helpers or name overlapping
-           views separately. Retain its event checks and also require the complete
-           byte-aware protocol; it may conservatively lose warp-only ordering.
-           A Vulkan kernel always needs both: its extraction from W_lang is
-           newer than the protocol, so a pass needs the two to agree. *)
+        (* A pass needs the protocol to agree, on every target. The source
+           collector keeps one copy of a loop variable for both threads, so
+           it compares only threads in the same iteration; it reads unsigned
+           arithmetic as signed; it does not see a callee's store through a
+           reference or a pointer; and it can omit memory-only helpers or
+           name overlapping views apart. The protocol has none of these
+           gaps. It checks the same-warp pairs with a full-mask [__syncwarp]
+           as a barrier and the other pairs without it. *)
         let protocol =
           loop_protocol_memory_outcome ~vulkan ~config routed.loop_protocol
         in

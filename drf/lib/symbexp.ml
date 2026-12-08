@@ -354,15 +354,21 @@ module MemoryModelAxioms = struct
      (via [--assume-launch] or explicit [--block-dim]); in practice
      the warp-synchronous assumption is most useful when the launch
      dimensions are known. *)
-  let same_warp ~(warp_size : int) : bexp =
+  let same_warp ?(block_dim : Dim3.t option) ~(warp_size : int) () : bexp =
     let v (t : Task.t) (x : Variable.t) : nexp = Var (Gen.project t x) in
+    (* The block size as numbers when the launch fixes it: the kernel has
+       them inlined by now, so the names would be free here. *)
+    let bdim_x, bdim_y =
+      match block_dim with
+      | Some d -> (Num d.x, Num d.y)
+      | None -> (Var Variable.bdim_x, Var Variable.bdim_y)
+    in
     let linear (t : Task.t) : nexp =
       n_plus
         (v t Variable.tid_x)
         (n_plus
-          (n_mult (v t Variable.tid_y) (Var Variable.bdim_x))
-          (n_mult (v t Variable.tid_z)
-            (n_mult (Var Variable.bdim_x) (Var Variable.bdim_y))))
+          (n_mult (v t Variable.tid_y) bdim_x)
+          (n_mult (v t Variable.tid_z) (n_mult bdim_x bdim_y)))
     in
     n_eq
       (n_div (linear Task1) (Num warp_size))
@@ -378,14 +384,15 @@ module MemoryModelAxioms = struct
     n_eq (Var (Gen.project Task1 id)) (Var (Gen.project Task2 id))
 
   let axiom_of (m : Memory_model.t) : bexp =
+    let same_warp = same_warp ?block_dim:m.block_dim in
     let synchronous =
-      if m.warp_synchronous then b_not (same_warp ~warp_size:32) else b_true
+      if m.warp_synchronous then b_not (same_warp ~warp_size:32 ()) else b_true
     in
     let pairs =
       match m.warp_pairs with
       | Memory_model.All_pairs -> b_true
-      | Same_warp warp_size -> same_warp ~warp_size
-      | Different_warps warp_size -> b_not (same_warp ~warp_size)
+      | Same_warp warp_size -> same_warp ~warp_size ()
+      | Different_warps warp_size -> b_not (same_warp ~warp_size ())
       | Same_subgroup -> same_subgroup
       | Different_subgroups -> b_not same_subgroup
     in
