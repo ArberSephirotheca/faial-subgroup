@@ -338,7 +338,10 @@ let render ~(rejected : Imp.Rejected_kernel.t list)
           ("Kernel '" ^ r.kernel ^ "' is unsupported: "
            ^ Imp.Rejected_kernel.Reason.to_string r.reason ^ ".\n");
         let open Imp.Rejected_kernel.Reason in
-        location r.reason |> Option.iter Tui_helper.LocationUI.print;
+        (* A name the front end made up has no file to quote. *)
+        location r.reason
+        |> Option.iter (fun l ->
+               if Location.filename l <> "" then Tui_helper.LocationUI.print l);
         hint r.reason
         |> Option.iter (fun h ->
             T.print_string [ T.Foreground T.Yellow ] (h ^ "\n"));

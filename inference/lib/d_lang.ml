@@ -637,7 +637,15 @@ module Stmt = struct
       | DeclStmt l ->
           l
           |> List.find_map (fun (d : Decl.t) ->
-                 match d.init with Some (IExpr e) -> target e | _ -> None)
+                 match d.init with
+                 | Some (IExpr e) ->
+                     (* A match with no source location of its own, in a
+                        name the front end made up, takes the declared
+                        name's. *)
+                     target e
+                     |> Option.map (fun (l : Location.t) ->
+                            if Location.filename l = "" then Variable.location d.var else l)
+                 | _ -> None)
       | IfStmt { cond; then_stmt; else_stmt } ->
           target cond
           ||| fun () -> walk then_stmt ||| fun () -> walk else_stmt
@@ -790,25 +798,219 @@ module Stmt = struct
     | ForStmt { body; _ } -> has_barrier body
     | _ -> false
 
+  (* A pointer to a local, or to a member of one, kept in a name:
+     [unsigned *p = &i;], [p = &x.a;], or the name the front end gives the
+     address in [(&x)[k]]. A store through it ([*p = 0;]) went to nothing,
+     and so may one through a copy of it or in a function it reaches
+     ([q = p], [f(p)]): the kernel is rejected. A read through it reads an
+     unknown value. A call that takes the address directly, [zero(&i)],
+     leaves the local unknown after it instead. *)
+  let local_address (code : t) : Location.t option =
+    let ( ||| ) (a : Location.t option) (b : unit -> Location.t option) =
+      match a with Some _ -> a | None -> b ()
+    in
+    let rec local_base (e : Expr.t) : Location.t option =
+      match e with
+      | Ident v when Variable.kind (Decl_expr.name v) = ReadResult -> None
+      | Ident v ->
+          if Ty.is_array_or_pointer (Expr.to_type e) then None
+          else Some (Variable.location (Decl_expr.name v))
+      | MemberExpr { base; _ } -> local_base base
+      | _ -> None
+    in
+    let rec address : Expr.t -> Location.t option = function
+      | UnaryOperator { opcode = "&"; child; _ } -> local_base child
+      | Convert { arg; _ } -> address arg
+      | _ -> None
+    in
+    (* Every statement, a loop's init too. *)
+    let rec stmts (s : t) : t list =
+      match s with
+      | Seq (a, b) -> stmts a @ stmts b
+      | IfStmt { then_stmt; else_stmt; _ } -> (s :: stmts then_stmt) @ stmts else_stmt
+      | WhileStmt { body; _ } | DoStmt { body; _ } | SwitchStmt { body; _ }
+      | DefaultStmt body | CaseStmt { body; _ } | LambdaDecl { body; _ } ->
+          s :: stmts body
+      | ForStmt f ->
+          (match f.init with
+           | Some (Decls ds) -> [ DeclStmt ds ]
+           | Some (Expr e) -> [ SExpr e ]
+           | None -> [])
+          @ (s :: stmts f.inc)
+          @ stmts f.body
+      | s -> [ s ]
+    in
+    let all = stmts code in
+    (* The names that hold an address, and an address put anywhere else,
+       [s.p = &i], which is rejected at once. *)
+    let assigned (e : Expr.t) : (Variable.t * Location.t) list * Location.t option =
+      let found = ref [] and escaped = ref None in
+      ignore
+        (Expr.find_map
+           (function
+             | Expr.BinaryOperator { opcode = "="; lhs; rhs; _ } -> (
+                 match (lhs, address rhs) with
+                 | Ident p, Some l -> found := (Decl_expr.name p, l) :: !found; None
+                 | _, Some l -> escaped := Some l; Some ()
+                 | _, None -> None)
+             | _ -> None)
+           e);
+      (!found, !escaped)
+    in
+    let holders, escaped =
+      List.fold_left
+        (fun (hs, esc) (st : t) ->
+          let from_exprs es acc =
+            List.fold_left
+              (fun (hs, esc) e ->
+                let h, x = assigned e in
+                (h @ hs, match esc with Some _ -> esc | None -> x))
+              acc es
+          in
+          match st with
+          | DeclStmt ds ->
+              let hs =
+                List.filter_map
+                  (fun (d : Decl.t) ->
+                    match d.init with
+                    | Some (IExpr e) -> Option.map (fun l -> (d.var, l)) (address e)
+                    | _ -> None)
+                  ds
+                @ hs
+              in
+              from_exprs
+                (List.filter_map
+                   (fun (d : Decl.t) -> match d.init with Some (IExpr e) -> Some e | _ -> None)
+                   ds)
+                (hs, esc)
+          | SExpr e | ReturnStmt (Some e) -> from_exprs [ e ] (hs, esc)
+          | IfStmt { cond; _ } | WhileStmt { cond; _ } | DoStmt { cond; _ }
+          | SwitchStmt { cond; _ } ->
+              from_exprs [ cond ] (hs, esc)
+          | ForStmt { cond = Some e; _ } -> from_exprs [ e ] (hs, esc)
+          | _ -> (hs, esc))
+        ([], None) all
+    in
+    let holder (x : Variable.t) : Location.t option =
+      List.find_map (fun (p, l) -> if Variable.equal p x then Some l else None) holders
+    in
+    let through (a : d_subscript) = holder (Field_path.base a.path) in
+    escaped
+    ||| fun () ->
+    (* A store or an atomic through a holder. *)
+    List.find_map
+      (function
+        | WriteAccessStmt w -> through w.target
+        | AtomicAccessStmt a -> through a.source
+        | _ -> None)
+      all
+    ||| fun () ->
+    (* A store through a holder that stayed an expression ([p->x = v]),
+       or any use other than a read through it ([p->x], [*p]): a copy, an
+       argument, a return. Assigning the holder itself is fine. *)
+    let rec through_holder : Expr.t -> Location.t option = function
+      | Expr.Ident v -> holder (Decl_expr.name v)
+      | MemberExpr { base; _ } | UnaryOperator { opcode = "*"; child = base; _ } ->
+          through_holder base
+      | _ -> None
+    in
+    let rec use (e : Expr.t) : Location.t option =
+      match e with
+      | BinaryOperator { opcode; lhs; rhs; _ }
+        when List.mem opcode [ "="; "+="; "-="; "*="; "/="; "%="; "<<="; ">>="; "&="; "|="; "^=" ] -> (
+          match lhs with
+          | Ident _ -> use rhs
+          | _ -> through_holder lhs ||| fun () -> use lhs ||| fun () -> use rhs)
+      | UnaryOperator { opcode = "++" | "--"; child; _ } ->
+          through_holder child ||| fun () -> use child
+      | UnaryOperator { opcode = "&"; child; _ } -> through_holder child ||| fun () -> use child
+      | MemberExpr { base = Ident v; _ } | UnaryOperator { opcode = "*"; child = Ident v; _ }
+        when Option.is_some (holder (Decl_expr.name v)) ->
+          None
+      | Ident v -> holder (Decl_expr.name v)
+      | e -> List.find_map use (Expr.children e)
+    in
+    find_target use code
+
+  (* A pointer into the copy of an element. A member of an element is read
+     by copying the element into a local first, so [&r[0].a], a member
+     array [r[0].a] and [&r[0].in] point into that copy: a store through
+     the pointer never reaches memory, and a read through it misses the
+     stores of other threads. *)
+  let copy_address ~(resolved : Expr.t -> Expr.t list -> bool) : t -> Location.t option =
+    let rec in_copy (e : Expr.t) : bool =
+      match e with
+      | Ident v -> Variable.kind (Decl_expr.name v) = ReadResult
+      | MemberExpr { base; _ } -> in_copy base
+      | _ -> false
+    in
+    let rec points (e : Expr.t) : bool =
+      match e with
+      | UnaryOperator { opcode = "&"; child; _ } -> in_copy child
+      | MemberExpr _ -> Ty.is_array (Expr.to_type e) && in_copy e
+      | BinaryOperator { opcode = "+" | "-"; lhs; rhs; _ } -> points lhs || points rhs
+      | ConditionalOperator { then_expr; else_expr; _ } ->
+          points then_expr || points else_expr
+      | Convert { arg; _ } -> points arg
+      | _ -> false
+    in
+    let named (e : Expr.t) : Location.t =
+      Expr.find_map
+        (function Expr.Ident v -> Variable.location_opt (Decl_expr.name v) | _ -> None)
+        e
+      |> Option.value ~default:Location.empty
+    in
+    let target (e : Expr.t) : Location.t option =
+      if points e then Some (named e)
+      else
+        Expr.find_map
+          (function
+            | Expr.BinaryOperator { opcode = "="; lhs; rhs; _ } when points rhs ->
+                Some (named lhs)
+            | Expr.CallExpr { func; args; _ }
+              when resolved func args && List.exists points args ->
+                Some (named func)
+            | _ -> None)
+          e
+    in
+    find_target target
+
   (* A reference to memory the front end cannot follow: a mutable one, or
      a const one in a function with a barrier. *)
   let memory_reference (code : t) : Location.t option =
     memory_reference_in ~with_barrier:(has_barrier code) code
 
-  (* Whether the code assigns [x]: [x = e], [x op= e], [x++]. *)
+  (* Whether the code assigns [x] or a member of it: [x = e], [x.a op= e],
+     [x++], or calls a method on it, [x.put(v)]. *)
   let assigns (x : Variable.t) : t -> Location.t option =
-    let is_x = function
+    let rec is_x = function
       | Expr.Ident v -> Variable.equal (Decl_expr.name v) x
+      | Expr.MemberExpr { base; _ } -> is_x base
       | _ -> false
+    in
+    (* [this] has no location of its own: point at another name in the
+       statement. *)
+    let at (e : Expr.t) : Location.t =
+      match Variable.location_opt x with
+      | Some l -> l
+      | None ->
+          Expr.find_map
+            (function Expr.Ident v -> Variable.location_opt (Decl_expr.name v) | _ -> None)
+            e
+          |> Option.value ~default:Location.empty
     in
     find_target
       (Expr.find_map (function
-        | Expr.BinaryOperator { opcode; lhs; _ }
+        | Expr.BinaryOperator { opcode; lhs; _ } as e
           when is_x lhs
                && List.mem opcode [ "="; "+="; "-="; "*="; "/="; "%="; "<<="; ">>="; "&="; "|="; "^=" ] ->
-            Some (Variable.location x)
-        | Expr.UnaryOperator { opcode = "++" | "--"; child; _ } when is_x child ->
-            Some (Variable.location x)
+            Some (at e)
+        | Expr.UnaryOperator { opcode = "++" | "--"; child; _ } as e when is_x child ->
+            Some (at e)
+        | (Expr.CallExpr { func = MemberExpr { base; _ }; _ }
+          | Expr.CXXOperatorCallExpr { func = MemberExpr { base; _ }; _ }) as e
+          when is_x base ->
+            Some (at e)
         | _ -> None))
 
   (* A store to a member of an address that rewriting could not name,
@@ -1188,6 +1390,9 @@ module SignatureDB = struct
       types : Ty.t list;
       expand_vectors : bool;
       returns_location : bool;
+      (* False for a function known by its prototype only: a call runs
+         code we cannot see. *)
+      has_body : bool;
     }
 
     let to_string (s : t) : string =
@@ -1203,6 +1408,7 @@ module SignatureDB = struct
           List.map (fun (p : Param.t) -> (Param.ty_var p).ty) k.Kernel.params;
         expand_vectors = KernelAttr.is_global k.Kernel.attribute;
         returns_location = k.Kernel.returns_location;
+        has_body = true;
       }
   end
 
@@ -1218,11 +1424,13 @@ module SignatureDB = struct
     (* Candidates for a call that names no declaration: an unresolved
        overload, or a call synthesised by faial itself. *)
     by_name : Function_id.t list StringMap.t;
+    (* The functions known by a prototype only. *)
+    prototypes : Function_id.Set.t;
   }
 
   let empty : t =
     { by_id = Function_id.Map.empty; by_decl = StringMap.empty;
-      by_name = StringMap.empty }
+      by_name = StringMap.empty; prototypes = Function_id.Set.empty }
 
   let index (k : Kernel.t) (db : t) : t =
     let id = k.Kernel.id in
@@ -1242,13 +1450,22 @@ module SignatureDB = struct
 
   let add (k : Kernel.t) (db : t) : t =
     let db = index k db in
-    { db with by_id = Function_id.Map.add k.Kernel.id k db.by_id }
+    {
+      db with
+      by_id = Function_id.Map.add k.Kernel.id k db.by_id;
+      prototypes = Function_id.Set.remove k.Kernel.id db.prototypes;
+    }
 
   (* A body-less declaration must not displace the body it declares. *)
   let add_if_absent (k : Kernel.t) (db : t) : t =
     let db = index k db in
     if Function_id.Map.mem k.Kernel.id db.by_id then db
-    else { db with by_id = Function_id.Map.add k.Kernel.id k db.by_id }
+    else
+      {
+        db with
+        by_id = Function_id.Map.add k.Kernel.id k db.by_id;
+        prototypes = Function_id.Set.add k.Kernel.id db.prototypes;
+      }
 
   let to_string (db : t) : string =
     let curr =
@@ -1366,7 +1583,11 @@ module SignatureDB = struct
          let* record = Record.type_path (Expr.to_type base) in
          method_in ~record ~name ~ty:(Ty.to_string ty)
      | _ -> None)
-    |> Option.map Signature.from_kernel
+    |> Option.map (fun (k : Kernel.t) ->
+           {
+             (Signature.from_kernel k) with
+             has_body = not (Function_id.Set.mem k.id db.prototypes);
+           })
 
   let from_program ?(policy = Opaque_call_policy.default) (p : Program.t) : t =
     List.fold_left
@@ -1867,6 +2088,22 @@ let rec rewrite_exp (c : C_lang.Expr.t) : Expr.t state =
   | CXXDeleteExpr { arg; ty } ->
       let* arg = rewrite_exp arg in
       return (CXXDeleteExpr { arg; ty })
+  (* A method called through a pointer, [p->put(v)] or [(p + i)->put(v)],
+     runs on the element the pointer points at. Calling it on [p[0]] or
+     [p[i]] reads that element for [this] and writes it back after the
+     call, as a call on [r[0]] does; the signature lookup knows no method
+     of a pointer type, so the call was dropped. *)
+  | CXXOperatorCallExpr { func = MemberExpr { base; name; ty = fty }; args; ty }
+    when Option.is_some (pointer_receiver base) ->
+      let a = Option.get (pointer_receiver base) in
+      rewrite_exp
+        (CXXOperatorCallExpr
+           { func = MemberExpr { base = ArraySubscriptExpr a; name; ty = fty }; args; ty })
+  | CallExpr { func = MemberExpr { base; name; ty = fty }; args; ty }
+    when Option.is_some (pointer_receiver base) ->
+      let a = Option.get (pointer_receiver base) in
+      rewrite_exp
+        (CallExpr { func = MemberExpr { base = ArraySubscriptExpr a; name; ty = fty }; args; ty })
   | CXXOperatorCallExpr
       {
         func =
@@ -2119,10 +2356,34 @@ and rewrite_write_target (a : d_subscript) (src : C_lang.Expr.t) : Expr.t state 
   let* x = AccessState.add_write a src' payload in
   return (Expr.ident ~ty:(C_lang.Expr.to_type src) x)
 
-and rewrite_read (a : C_lang.Expr.c_array_subscript) : Expr.t state =
-  let* a = rewrite_subscript a in
+(* The element a pointer receiver names: [p + i] and [i + p] are [p[i]],
+   any other pointer [p], [h[0].p] too, is [p[0]]. *)
+and pointer_receiver (base : C_lang.Expr.t) : C_lang.Expr.c_array_subscript option =
+  let element (p : C_lang.Expr.t) (i : C_lang.Expr.t) =
+    match (C_lang.Expr.to_type p).inner with
+    | Pointer ty ->
+        let rec spelled : C_lang.Expr.t -> Location.t = function
+          | Ident { name; _ } -> Variable.location name
+          | MemberExpr { base; _ } -> spelled base
+          | ArraySubscriptExpr { lhs; _ } -> spelled lhs
+          | _ -> Location.empty
+        in
+        let location = spelled p in
+        Some { C_lang.Expr.lhs = p; rhs = i; ty; location }
+    | _ -> None
+  in
+  match base with
+  | BinaryOperator { opcode = "+"; lhs; rhs; _ } -> (
+      match element lhs rhs with Some a -> Some a | None -> element rhs lhs)
+  | _ -> element base (IntegerLiteral 0)
+
+and rewrite_read (c : C_lang.Expr.c_array_subscript) : Expr.t state =
+  let* a = rewrite_subscript c in
   let* x = AccessState.add_read a in
-  return (Expr.ident ~ty:a.ty x)
+  (* The value read has the element's type, [R] for [r[0]], not the
+     array's: a method call on it finds the method by this type, and a
+     member address on it must be seen to point into a copy. *)
+  return (Expr.ident ~ty:c.ty x)
 
 and rewrite_atomic (atomic : Expr.t Atomic.t) (a : d_subscript) : Expr.t state =
   let* x = AccessState.add_atomic atomic a in

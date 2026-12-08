@@ -451,8 +451,10 @@ end
 let rec attach_init (s : t) : t =
   let mentions var cond = Variable.Set.mem var (Infer_exp.free_names cond Variable.Set.empty) in
   let rec go : t list -> t list = function
+    (* The statement stays before the loop, so its init must not read the
+       variable: [i = i - 2; for (; i < 4; i++)] ran [i - 2] twice. *)
     | ((Decl { var; ty; init = Some data } | Assign { var; ty; data }) as d) :: For f :: rest
-      when f.init = Skip && mentions var f.cond ->
+      when f.init = Skip && mentions var f.cond && not (mentions var data) ->
         d :: For { f with init = Assign { var; data; ty }; body = attach_init f.body } :: go rest
     | s :: rest -> attach_init_one s :: go rest
     | [] -> []

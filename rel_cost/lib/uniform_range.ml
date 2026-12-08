@@ -21,9 +21,9 @@ let optimize ?(timeout = 100) (strategy : t) (block_dim : Dim3.t)
   in
   let open Z3 in
   let ctx = mk_context [ ("timeout", string_of_int timeout) ] in
-  let b_to_expr = Gen_z3.IntGen.b_to_expr ctx in
-  let n_to_expr = Gen_z3.IntGen.n_to_expr ctx in
-  let parse_num = Gen_z3.IntGen.parse_num in
+  let b_to_expr = Gen_z3.IntGenExactSum.b_to_expr ctx in
+  let n_to_expr = Gen_z3.IntGenExactSum.n_to_expr ctx in
+  let parse_num = Gen_z3.IntGenExactSum.parse_num in
   let x = Var (Variable.from_name "?max") in
   let restrict tid tid_count =
     let lhs = n_ge (Var tid) (Num 0) in

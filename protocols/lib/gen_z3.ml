@@ -63,11 +63,11 @@ module type NUMERIC_OPS = sig
   val mk_uminus : binop
   (* Unsigned addition: a plain sum, past 2^32 an overflow. *)
   val mk_uplus : binop
-  (* [a -u b +u c]: the sum undoes the difference's wrap, [(0 -u 2) +u 2]
-     is [0]. *)
-  val mk_usum : Z3.context -> Expr.expr -> Expr.expr -> Expr.expr -> Expr.expr
-  (* A conversion to a 32-bit integer type wraps into its range:
-     [(int)(2^32 - 1)] is [-1], [(unsigned)(-1)] is [2^32 - 1]. *)
+  (* A negative value wrapped once into [0, 2^32): an unsigned value
+     computed exactly. *)
+  val mk_wrap_under : Z3.context -> Expr.expr -> Expr.expr
+  (* A conversion between integer types. [n_to_expr] wraps one to
+     [unsigned] itself, with [mk_wrap_under]. *)
   val mk_convert : Scalar.t -> Z3.context -> Expr.expr -> Expr.expr
   val mk_mult : binop
   val mk_div : binop
@@ -118,42 +118,23 @@ module ArithmeticOps : NUMERIC_OPS = struct
     Boolean.mk_ite ctx (Arithmetic.mk_ge ctx n1 n2) d
       (mk_plus ctx d (Arithmetic.Integer.mk_numeral_i ctx 4294967296))
 
-  (* A sum wraps only to undo the wrap of an unsigned difference in it,
-     [(t -u 2) +u 2]: [mk_usum a b c] is [a -u b +u c] for operands in
-     [0, 2^32), one wrap from [a - b + c]. Any other sum past 2^32 is an
-     overflow, which the integers leave out (the trust base): wrapping it
-     would alias the indices of a huge launch, [blockIdx.x * blockDim.x +
-     threadIdx.x]. *)
+  (* Unsigned addition: a plain sum, past 2^32 an overflow, which the
+     integers leave out (the trust base): wrapping it would alias the
+     indices of a huge launch, [blockIdx.x * blockDim.x + threadIdx.x]. *)
   let mk_uplus = mk_plus
 
-  let mk_usum ctx a b c =
+  (* The exact value of an unsigned sum, wrapped once when it is negative:
+     [threadIdx.x - 1 - 1 + 1] is [2^32 - 1] for thread 0, [(unsigned)(-1)]
+     is [2^32 - 1]. A value past 2^32 is an overflow and stays. *)
+  let mk_wrap_under ctx x =
     let num = Arithmetic.Integer.mk_numeral_i ctx in
-    let w = num 4294967296 in
-    let x = mk_plus ctx (mk_minus ctx a b) c in
-    let in_range n = Boolean.mk_and ctx [ Arithmetic.mk_ge ctx n (num 0); Arithmetic.mk_lt ctx n w ] in
-    let ok = Boolean.mk_and ctx [ in_range a; in_range b; in_range c ] in
-    Boolean.mk_ite ctx
-      (Boolean.mk_and ctx [ ok; Arithmetic.mk_lt ctx x (num 0) ])
-      (mk_plus ctx x w)
-      (Boolean.mk_ite ctx
-         (Boolean.mk_and ctx [ ok; Arithmetic.mk_ge ctx x w ])
-         (mk_minus ctx x w) x)
+    Boolean.mk_ite ctx (Arithmetic.mk_lt ctx x (num 0)) (mk_plus ctx x (num 4294967296)) x
 
-  (* A conversion to [unsigned] wraps a negative value one wrap away from
-     its range: [(unsigned)(i - 1)] is [2^32 - 1] for [i == 0]. A conversion
-     to [int] is the identity: a value in [2^31, 2^32) comes from a launch
-     past 2^31 threads ([blockIdx.x * blockDim.x + threadIdx.x]), an
-     overflow; [n_to_expr] reads [(int)(a -u b)] as a signed difference
-     instead. *)
-  let mk_convert (ty : Scalar.t) ctx n =
-    let num = Arithmetic.Integer.mk_numeral_i ctx in
-    let w = num 4294967296 in
-    match (ty.kind, ty.size) with
-    | Uint, Bit32 ->
-        Boolean.mk_ite ctx
-          (Boolean.mk_and ctx [ Arithmetic.mk_lt ctx n (num 0); Arithmetic.mk_ge ctx n (num (-4294967296)) ])
-          (mk_plus ctx n w) n
-    | _ -> n
+  (* A conversion keeps the value: [(int)] of a value past 2^31 comes from
+     a launch past 2^31 threads, an overflow. [n_to_expr] wraps a
+     conversion to [unsigned] ([mk_wrap_under]) and reads an unsigned
+     difference under [(int)] exactly ([additive]). *)
+  let mk_convert (_ : Scalar.t) (_ : Z3.context) (n : Expr.expr) = n
 
   let mk_mult ctx n1 n2 = Arithmetic.mk_mul ctx [ n1; n2 ]
   let mk_div = Arithmetic.mk_div
@@ -238,7 +219,7 @@ module BitVectorOps (W : WordSize) = struct
   let mk_uminus = BitVector.mk_sub
   let mk_plus = BitVector.mk_add
   let mk_uplus = BitVector.mk_add
-  let mk_usum ctx a b c = BitVector.mk_add ctx (BitVector.mk_sub ctx a b) c
+  let mk_wrap_under (_ : Z3.context) (n : Expr.expr) = n
   let mk_convert (_ : Scalar.t) (_ : Z3.context) (n : Expr.expr) = n
   let mk_mult = BitVector.mk_mul
   let mk_div = BitVector.mk_sdiv
@@ -632,6 +613,34 @@ module CodeGen (N : NUMERIC_OPS) = struct
     | BOr -> fun ctx b1 b2 -> Boolean.mk_or ctx [ b1; b2 ]
     | BAnd -> fun ctx b1 b2 -> Boolean.mk_and ctx [ b1; b2 ]
 
+  (* A value that cannot be negative: a thread, block or size name ([$T1]
+     marks a thread's copy), a natural number, and what operators that keep
+     the sign build from them. Converting it to [unsigned] wraps nothing, so
+     a sum of such terms needs no wrap. A conversion alone keeps its wrap
+     even so: the solver then sees at once that the value is not negative,
+     [blockIdx.x * blockDim.x + threadIdx.x] being a product. *)
+  let rec nonneg : nexp -> bool = function
+    | Num n -> n >= 0
+    | Var x -> (
+        match String.index_opt (Variable.name x) '$' with
+        | Some i -> Variable.is_runtime (Variable.from_name (String.sub (Variable.name x) 0 i))
+        | None -> Variable.is_runtime x)
+    | Binary (Minus Unsigned, _, _) -> true
+    | Binary ((Plus _ | Mult _ | Div _ | Mod _ | LeftShift | RightShift _ | BitOr), a, b) ->
+        nonneg a && nonneg b
+    | Binary (BitAnd, a, b) -> nonneg a || nonneg b
+    | Convert { arg; _ } -> nonneg arg
+    | _ -> false
+
+  (* A sum that can go below zero where C wraps it: an unsigned
+     difference, or a value that can be negative converted to [unsigned],
+     is in it. *)
+  let rec has_udiff : nexp -> bool = function
+    | Binary (Minus Unsigned, _, _) -> true
+    | Convert { ty = { kind = Uint; size = Bit32 }; arg } -> not (nonneg arg)
+    | Binary ((Plus _ | Minus _), a, b) -> has_udiff a || has_udiff b
+    | _ -> false
+
   let rec n_to_expr (ctx : Z3.context) : nexp -> Expr.expr = function
     | Var x -> Variable.name x |> N.mk_var ctx
     | CastInt b -> n_to_expr ctx (n_if b (Num 1) (Num 0))
@@ -646,28 +655,32 @@ module CodeGen (N : NUMERIC_OPS) = struct
     | ReadResult r ->
         n_to_expr ctx
           (NCall (Read_symbol.name r.array, Num r.version :: r.args))
-    (* [(int)(t -u 1)] is [-1] for [t == 0]: the signed difference, also
-       under a sum, [(int)(t -u 2 + 1)]. *)
-    | Convert { ty = { kind = Sint; size = Bit32 }; arg = Binary (Minus Unsigned, a, b) } ->
-        N.mk_minus ctx (n_to_expr ctx a) (n_to_expr ctx b)
-    | Convert
-        {
-          ty = { kind = Sint; size = Bit32 };
-          arg = Binary (Plus _, Binary (Minus Unsigned, a, b), c) | Binary (Plus _, c, Binary (Minus Unsigned, a, b));
-        } ->
-        N.mk_plus ctx (N.mk_minus ctx (n_to_expr ctx a) (n_to_expr ctx b)) (n_to_expr ctx c)
+    (* An additive term with an unsigned difference or conversion in it is
+       read exactly: under [(int)], [(int)(t -u 1 -u 1)] is [-2] for
+       [t == 0]; as a sum ([Exp.n_plus] gives it the signed operator) or
+       under [(unsigned)], it is wrapped once when negative: [(t -u 2) +u 2]
+       is [t], and so is [t + (unsigned)(-1) + 1]. A difference alone
+       wraps as [mk_uminus] does. *)
+    | Convert { ty = { kind = Sint; size = Bit32 }; arg } when has_udiff arg ->
+        additive ctx arg
+    | Convert { ty = { kind = Uint; size = Bit32 }; arg } ->
+        N.mk_wrap_under ctx (additive ctx arg)
+    | Binary (Plus _, _, _) as e when has_udiff e -> N.mk_wrap_under ctx (additive ctx e)
     | Convert c -> N.mk_convert c.ty ctx (n_to_expr ctx c.arg)
-    (* [Exp.n_plus] gives a sum the signed operator; the unsigned
-       difference in it decides. *)
-    | Binary (Plus _, Binary (Minus Unsigned, a, b), c)
-    | Binary (Plus _, c, Binary (Minus Unsigned, a, b)) ->
-        N.mk_usum ctx (n_to_expr ctx a) (n_to_expr ctx b) (n_to_expr ctx c)
     | Num (n : int) -> N.mk_num ctx n
     | Binary (op, n1, n2) ->
         (nbin_to_expr op) ctx (n_to_expr ctx n1) (n_to_expr ctx n2)
     | NIf (b, n1, n2) ->
         Boolean.mk_ite ctx (encode_bexp ctx b) (n_to_expr ctx n1)
           (n_to_expr ctx n2)
+
+  (* The exact value of a sum of 32-bit terms: a conversion between [int]
+     and [unsigned] in it changes no value modulo 2^32. *)
+  and additive (ctx : Z3.context) : nexp -> Expr.expr = function
+    | Binary (Plus _, a, b) -> N.mk_plus ctx (additive ctx a) (additive ctx b)
+    | Binary (Minus _, a, b) -> N.mk_minus ctx (additive ctx a) (additive ctx b)
+    | Convert { ty = { kind = Sint | Uint; size = Bit32 }; arg } -> additive ctx arg
+    | e -> n_to_expr ctx e
 
   and encode_bexp (ctx : Z3.context) : bexp -> Expr.expr = function
     | Bool (b : bool) -> Boolean.mk_val ctx b
@@ -870,7 +883,7 @@ module SignedBitVectorOps (W : WordSize) = struct
   let mk_uminus = BitVector.mk_sub
   let mk_plus = BitVector.mk_add
   let mk_uplus = BitVector.mk_add
-  let mk_usum ctx a b c = BitVector.mk_add ctx (BitVector.mk_sub ctx a b) c
+  let mk_wrap_under (_ : Z3.context) (n : Expr.expr) = n
   let mk_convert (_ : Scalar.t) (_ : Z3.context) (n : Expr.expr) = n
   let mk_mult = BitVector.mk_mul
   let mk_div = BitVector.mk_sdiv
@@ -897,6 +910,15 @@ module SignedBitVectorOps (W : WordSize) = struct
 end
 
 module IntGen = CodeGen (ArithmeticOps)
+
+(* [IntGen] with sums that never wrap, for the cost tool's choice of the
+   thread with the largest bound: a sum that wraps reaches its largest
+   value, 2^32 - 1, at any thread for some value of the other names. *)
+module IntGenExactSum = CodeGen (struct
+  include ArithmeticOps
+
+  let mk_wrap_under (_ : Z3.context) (n : Expr.expr) = n
+end)
 module Bv32Gen = CodeGen (BitVectorOps (W32))
 module Bv64Gen = CodeGen (BitVectorOps (W64))
 module SignedBv32Gen = CodeGen (SignedBitVectorOps (SIGNED_32))
