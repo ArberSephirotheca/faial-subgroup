@@ -3542,54 +3542,6 @@ module Launch_wrapper_link = struct
     |> Result.map (fun (_, defs) -> List.rev defs)
 end
 
-let uniquify_global_kernel_names ~(launch_wrappers : StringSet.t)
-    (program : D_lang.Program.t) : D_lang.Program.t * StringSet.t =
-  let initial =
-    List.fold_left
-      (fun names -> function
-        | D_lang.Def.Kernel kernel when D_lang.Kernel.is_global kernel ->
-            StringSet.add (D_lang.Kernel.label kernel) names
-        | D_lang.Def.Kernel _ | Declaration _ | Typedef _ | Enum _
-        | LaunchParam _ | Prototype _ | Record _ | UsingNamespace _ ->
-            names)
-      StringSet.empty program
-  in
-  let used = ref StringSet.empty in
-  let renamed_wrappers = ref StringSet.empty in
-  let program =
-    List.map
-      (function
-        | D_lang.Def.Kernel kernel when D_lang.Kernel.is_global kernel ->
-            let original = D_lang.Kernel.label kernel in
-            let name =
-              if not (StringSet.mem original !used) then original
-              else
-                let rec fresh suffix =
-                  let candidate = Printf.sprintf "%s_%d" original suffix in
-                  if
-                    StringSet.mem candidate !used
-                    || StringSet.mem candidate initial
-                  then fresh (suffix + 1)
-                  else candidate
-                in
-                fresh 2
-            in
-            used := StringSet.add name !used;
-            if StringSet.mem original launch_wrappers then
-              renamed_wrappers := StringSet.add name !renamed_wrappers;
-            if name = original then D_lang.Def.Kernel kernel
-            else
-              D_lang.Def.Kernel
-                {
-                  kernel with
-                  id =
-                    { kernel.id with name; qualifier = []; template_args = [] };
-                }
-        | def -> def)
-      program
-  in
-  (program, !renamed_wrappers)
-
 let uniform_preserving_intrinsics : StringSet.t =
   [ "__umulhi"; "make_uint2" ]
   |> List.fold_left (fun names name -> StringSet.add name names) StringSet.empty
@@ -3742,7 +3694,7 @@ let route_program ?target_config ?only_kernel
     (routed_kernel list, error) result =
   let ( let* ) = Result.bind in
   let program, launch_wrappers =
-    uniquify_global_kernel_names ~launch_wrappers program
+    D_lang.uniquify_global_kernel_names ~launch_wrappers program
   in
   let launch_wrappers =
     match only_kernel with

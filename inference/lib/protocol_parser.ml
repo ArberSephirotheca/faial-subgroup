@@ -16,6 +16,12 @@ module Make (L : Logger.Logger) = struct
   let imp_of_d_program ?(ignore_asserts = false)
       ?(opaque_calls = Opaque_call_policy.default) (options : Gv_parser.t)
       (program : D_lang.Program.t) : imp_kernel t =
+    (* The subgroup route names same-named kernels in the same way, from
+       the same program, so the two routes agree on each kernel's name. *)
+    let program, _ =
+      D_lang.uniquify_global_kernel_names
+        ~launch_wrappers:Stage0.Common.StringSet.empty program
+    in
     let kernels =
       Phase_timer.measure "inference/d-to-imp" (fun () ->
           D.parse_program ~policy:opaque_calls program)
