@@ -255,6 +255,11 @@ routes: `cu-to-json` did not say which form it is. The translator pinned in
 `third_party/c-to-json` now marks every `++` and `--` as postfix or not, and
 Faial refuses the output of an older translator, which would bring the bug
 back (`scripts/build_translator.sh` builds the pinned one).
+Builds before PR #46 read a static local, which all threads share, as one
+variable per thread, so a race through it went unreported. A kernel that
+writes one (a store, an increment, a method call on it, or its address
+taken) is now rejected; a static local that is only read, such as a lookup
+table, is accepted, and an atomic on one is an atomic on one shared cell.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

@@ -394,6 +394,14 @@ let tests =
     ("racy-postfix-in-loop-condition.cu", [], 1);
     ("drf-prefix-decrement-in-index.cu", [], 0);
     ("drf-postfix-counter.cu", [], 0);
+    (* A static local is one variable for all threads; Faial reads a local
+       as one per thread. A kernel that writes one is rejected; one that is
+       only read, or only updated atomically, is fine. *)
+    ("unsupported-static-local-store.cu", [], 1);
+    ("unsupported-static-local-loop-counter.cu", [], 1);
+    ("unsupported-static-local-in-helper.cu", [], 1);
+    ("drf-static-local-table.cu", [], 0);
+    ("drf-static-local-atomic-counter.cu", [], 0);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)
