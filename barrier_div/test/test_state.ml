@@ -17,6 +17,7 @@ let mk_sync ?(array = "__syncthreads") ?(addend : nexp option = None)
     id;
     participants;
     loc = Some Location.empty;
+    site = None;
   }
 
 let cfg : Rel_cost.Config.t =

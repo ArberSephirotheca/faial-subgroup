@@ -10,7 +10,7 @@ let access : Code.t =
 
 let sync_at ?(mode = Sync.Mode.ArriveAndWait) (label : string) : Sync.t =
   { Sync.mode; id = Var (v label); participants = None;
-    loc = Some Location.empty }
+    loc = Some Location.empty; site = None }
 
 let mk_sync ?mode (label : string) : Code.t = Code.Sync (sync_at ?mode label)
 

@@ -5,7 +5,7 @@
   test_subgroup_memory_ordering test_subgroup_solver test_verdict_safety
   test_async_protocol test_async_integration test_async_contract
   test_async_milestones test_counted_protocol test_async_guarantee
-  test_async_nonlinear test_subgroup_vulkan)
+  test_async_nonlinear test_subgroup_vulkan test_participation)
  (libraries stage0 protocols inference drf alcotest yojson))
 
 (executable

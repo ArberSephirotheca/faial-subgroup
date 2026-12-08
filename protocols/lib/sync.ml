@@ -26,7 +26,16 @@ type t = {
   id : Exp.nexp;
   participants : Exp.nexp option;
   loc : Location.t option;
+  (* The warp operation that the statement stands for, when it is a warp
+     site: see [warp_site]. *)
+  site : site option;
 }
+
+(* A warp site: a point that every thread of a warp must reach together,
+   [__syncwarp] or a warp collective ([__shfl_sync], [__ballot_sync], a WMMA
+   operation). [full_mask] says whether its participation mask is known to
+   name the whole warp (a collective without a mask argument has one). *)
+and site = { operation : string; full_mask : bool }
 
 let syncthreads_id : Exp.nexp = Exp.Num 0
 
@@ -34,7 +43,13 @@ let map (f : Exp.nexp -> Exp.nexp) (s : t) : t =
   { s with id = f s.id; participants = Option.map f s.participants }
 
 let syncthreads ?loc () : t =
-  { mode = Mode.ArriveAndWait; id = syncthreads_id; participants = None; loc }
+  {
+    mode = Mode.ArriveAndWait;
+    id = syncthreads_id;
+    participants = None;
+    loc;
+    site = None;
+  }
 
 let is_syncthreads (s : t) : bool =
   s.mode = Mode.ArriveAndWait
@@ -48,10 +63,35 @@ let is_syncthreads (s : t) : bool =
 let syncwarp_id : Exp.nexp = Exp.Num (-1)
 
 let syncwarp ?loc () : t =
-  { mode = Mode.ArriveAndWait; id = syncwarp_id; participants = None; loc }
+  {
+    mode = Mode.ArriveAndWait;
+    id = syncwarp_id;
+    participants = None;
+    loc;
+    site = Some { operation = "__syncwarp"; full_mask = true };
+  }
 
 let is_syncwarp (s : t) : bool =
   s.mode = Mode.ArriveAndWait && s.id = syncwarp_id && s.participants = None
+
+(* A warp site that orders nothing: a collective, or a [__syncwarp] whose
+   mask is not known to be full. It is on the reserved slot -2 and exists
+   only in the protocol that the participation check reads; no memory
+   analysis sees it. *)
+let warp_site_id : Exp.nexp = Exp.Num (-2)
+
+let warp_site ?loc ~(operation : string) ~(full_mask : bool) () : t =
+  {
+    mode = Mode.Arrive;
+    id = warp_site_id;
+    participants = None;
+    loc;
+    site = Some { operation; full_mask };
+  }
+
+(* The warp site a statement stands for: a marked collective, or a
+   full-mask [__syncwarp] barrier. *)
+let site_opt (s : t) : site option = s.site
 
 let to_string (s : t) : string =
   if is_syncthreads s then "__syncthreads"

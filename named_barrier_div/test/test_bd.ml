@@ -19,6 +19,7 @@ let mk_task ?(sigma = sigma_with_tidx_local) ?(pi = Bool true)
     id = Var (v "n");
     participants = None;
     loc = Some Location.empty;
+    site = None;
   } in
   Task.make ~sigma ~pi ~delta (Code.Sync s)
 

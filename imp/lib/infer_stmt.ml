@@ -99,7 +99,7 @@ let rec to_stmt : t -> Stmt.t =
       Infer_exp.unknowns
         (let* index = State.list_map to_nexp index in
          let id = List.fold_left Exp.n_plus (Exp.Var array) index in
-         return (Stmt.Sync { mode; id; participants = None; loc }))
+         return (Stmt.Sync { mode; id; participants = None; loc; site = None }))
   | Assert e -> ret_assert e Global
   | Read { path; target; index; guard } ->
       Infer_exp.unknowns

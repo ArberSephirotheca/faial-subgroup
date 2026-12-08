@@ -79,10 +79,42 @@ let rec map_offset (f : D_lang.Expr.t -> D_lang.Expr.t) : d_pointer -> d_pointer
    each [__syncwarp()] call and each call whose mask is full: a literal
    with the low 32 bits set, or a [const] variable that such a literal
    initializes ([const unsigned mask = 0xffffffff;], in the kernel or at
-   file scope). Any other mask stays unmarked and orders nothing. *)
-let marked_syncwarp = "__faial_syncwarp"
+   file scope). Any other mask stays unmarked and orders nothing.
 
-let mark_warp_barriers (program : D_lang.Program.t) : D_lang.Program.t =
+   With [~sites:true], for the protocol that the participation check reads,
+   it also puts a marker before each statement that calls a warp operation:
+   a collective ([__shfl_sync] and its variants, [__ballot_sync],
+   [__any_sync], [__all_sync], the match votes, a WMMA operation) or a
+   [__syncwarp] whose mask is not known to be full. [infer] lowers a marker
+   to [Sync.warp_site]; a marked [__syncwarp] is a site as it is. D_lang
+   has every call at statement level by now, so the marker sits where the
+   call runs. *)
+let marked_syncwarp = "__faial_syncwarp"
+let warp_site_marker = "__faial_warp_site"
+
+(* The warp operation a call names, and whether its first argument is a
+   participation mask. The six [warp_*] names are the reductions that the
+   subgroup route takes as collectives by name, with one argument. *)
+let warp_operation (func : D_lang.Expr.t) (args : D_lang.Expr.t list) :
+    (string * bool) option =
+  match (D_lang.Wmma_call.func_name func, args) with
+  | ( Some
+        (( "__shfl_sync" | "__shfl_up_sync" | "__shfl_down_sync"
+         | "__shfl_xor_sync" | "__ballot_sync" | "__any_sync" | "__all_sync"
+         | "__match_any_sync" | "__match_all_sync" | "__syncwarp" ) as name),
+      _ ) ->
+      Some (name, true)
+  | ( Some
+        (( "warp_sum" | "warp_max" | "warp_reduce_sum" | "warp_reduce_max"
+         | "warp_reduce_all" | "warp_reduce_any" ) as name),
+      [ _ ] ) ->
+      Some (name, false)
+  | Some name, _ when Option.is_some (D_lang.Wmma_call.kind_of_name name) ->
+      Some (name, false)
+  | _ -> None
+
+let mark_warp_barriers ?(sites = false) (program : D_lang.Program.t) :
+    D_lang.Program.t =
   let rec literal_full : D_lang.Expr.t -> bool = function
     | IntegerLiteral v -> v land 0xffffffff = 0xffffffff
     | Convert { arg; _ } -> literal_full arg
@@ -131,6 +163,68 @@ let mark_warp_barriers (program : D_lang.Program.t) : D_lang.Program.t =
     let marked (args : D_lang.Expr.t list) : bool =
       match args with [] -> true | [ mask ] -> full_mask mask | _ -> false
     in
+    (* The markers for the warp operations that an expression calls. *)
+    let rec markers (e : D_lang.Expr.t) : D_lang.Stmt.t list =
+      let here =
+        match e with
+        | CallExpr { func; args; _ } | CXXOperatorCallExpr { func; args; _ } -> (
+            match warp_operation func args with
+            | Some (operation, has_mask) ->
+                let full =
+                  match args with
+                  | mask :: _ when has_mask -> full_mask mask
+                  | _ -> not has_mask || operation = "__syncwarp"
+                in
+                let name =
+                  Printf.sprintf "%s:%s:%s" warp_site_marker operation
+                    (if full then "full" else "partial")
+                in
+                let location =
+                  match func with
+                  | Ident { name; _ } | UnresolvedLookupExpr { name; _ } ->
+                      Variable.location_opt name
+                  | _ -> None
+                in
+                let name =
+                  match location with
+                  | Some l -> Variable.make ~location:l ~name ()
+                  | None -> Variable.from_name name
+                in
+                [
+                  D_lang.Stmt.SExpr
+                    (CallExpr
+                       {
+                         func =
+                           Ident
+                             {
+                               name;
+                               ty = J_type.void;
+                               kind = Decl_expr.Kind.Function;
+                               decl_id = None;
+                               qualifier = [];
+                             };
+                         args = [];
+                         ty = J_type.void;
+                       });
+                ]
+            | None -> [])
+        | _ -> []
+      in
+      List.concat_map markers (D_lang.Expr.children e) @ here
+    in
+    let before (es : D_lang.Expr.t list) (s : D_lang.Stmt.t) : D_lang.Stmt.t =
+      if not sites then s
+      else
+        List.fold_right
+          (fun m s -> D_lang.Stmt.Seq (m, s))
+          (List.concat_map markers es) s
+    in
+    let inits (ds : D_lang.Decl.t list) : D_lang.Expr.t list =
+      List.concat_map
+        (fun (d : D_lang.Decl.t) ->
+          match d.init with Some i -> D_lang.Init.to_exp i | None -> [])
+        ds
+    in
     let rec stmt : D_lang.Stmt.t -> D_lang.Stmt.t = function
       | SExpr
           (CallExpr
@@ -148,14 +242,29 @@ let mark_warp_barriers (program : D_lang.Program.t) : D_lang.Program.t =
                })
       | Seq (p, q) -> Seq (stmt p, stmt q)
       | IfStmt i ->
-          IfStmt { i with then_stmt = stmt i.then_stmt; else_stmt = stmt i.else_stmt }
-      | WhileStmt c -> WhileStmt { c with body = stmt c.body }
-      | DoStmt c -> DoStmt { c with body = stmt c.body }
-      | SwitchStmt c -> SwitchStmt { c with body = stmt c.body }
-      | ForStmt f -> ForStmt { f with inc = stmt f.inc; body = stmt f.body }
+          before [ i.cond ]
+            (IfStmt
+               { i with then_stmt = stmt i.then_stmt; else_stmt = stmt i.else_stmt })
+      | WhileStmt c -> before [ c.cond ] (WhileStmt { c with body = stmt c.body })
+      | DoStmt c -> before [ c.cond ] (DoStmt { c with body = stmt c.body })
+      | SwitchStmt c -> before [ c.cond ] (SwitchStmt { c with body = stmt c.body })
+      | ForStmt f ->
+          let init =
+            match f.init with
+            | Some (Decls ds) -> inits ds
+            | Some (Expr e) -> [ e ]
+            | None -> []
+          in
+          before
+            (init @ Option.to_list f.cond)
+            (ForStmt { f with inc = stmt f.inc; body = stmt f.body })
       | DefaultStmt p -> DefaultStmt (stmt p)
       | CaseStmt c -> CaseStmt { c with body = stmt c.body }
       | LambdaDecl l -> LambdaDecl { l with body = stmt l.body }
+      | SExpr e as s -> before [ e ] s
+      | DeclStmt ds as s -> before (inits ds) s
+      | ReturnStmt (Some e) as s -> before [ e ] s
+      | WriteAccessStmt w as s -> before [ w.source ] s
       | s -> s
     in
     stmt
@@ -1374,6 +1483,16 @@ module Make (L : Logger) = struct
              { func = Ident { name = n; kind = Function; _ }; args = []; _ })
         when Variable.name n = marked_syncwarp ->
           Sync (Sync.syncwarp ?loc:n.location ())
+      (* Only [mark_warp_barriers ~sites:true] writes this name. *)
+      | SExpr (CallExpr { func = Ident { name = n; _ }; args = []; _ })
+        when String.starts_with ~prefix:(warp_site_marker ^ ":") (Variable.name n)
+        -> (
+          match String.split_on_char ':' (Variable.name n) with
+          | [ _; operation; mask ] ->
+              Sync
+                (Sync.warp_site ?loc:n.location ~operation
+                   ~full_mask:(mask = "full") ())
+          | _ -> Skip)
       | SExpr
           (CallExpr
              { func = Ident { name = n; kind = Function; _ }; args = [ _ ]; _ })
