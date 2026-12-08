@@ -1013,6 +1013,50 @@ module Stmt = struct
             Some (at e)
         | _ -> None))
 
+  (* A static local is one variable for all threads (the translator says so
+     with [hasLocalStorage]), but Faial reads a local as one per thread. That
+     is right only while no thread writes it, as for a lookup table: a store,
+     an increment, a method call on it, or its address taken makes it shared
+     state, so the kernel is rejected. Shared memory is static too and keeps
+     its own handling. *)
+  let written_static_local (code : t) : Location.t option =
+    let ( ||| ) (a : Location.t option) (b : unit -> Location.t option) =
+      match a with Some _ -> a | None -> b ()
+    in
+    let rec decls (s : t) : Decl.t list =
+      match s with
+      | DeclStmt ds -> ds
+      | Seq (a, b) -> decls a @ decls b
+      | IfStmt { then_stmt; else_stmt; _ } -> decls then_stmt @ decls else_stmt
+      | WhileStmt { body; _ } | DoStmt { body; _ } | SwitchStmt { body; _ }
+      | DefaultStmt body | CaseStmt { body; _ } | LambdaDecl { body; _ } ->
+          decls body
+      | ForStmt f ->
+          (match f.init with Some (Decls ds) -> ds | _ -> []) @ decls f.inc @ decls f.body
+      | _ -> []
+    in
+    let static (d : Decl.t) =
+      List.mem "faial_storage_nonautomatic" d.attrs
+      && not (List.mem C_lang.c_attr_shared d.attrs)
+    in
+    let rec rooted (x : Variable.t) : Expr.t -> bool = function
+      | Ident v -> Variable.equal (Decl_expr.name v) x
+      | MemberExpr { base; _ } -> rooted x base
+      | _ -> false
+    in
+    decls code
+    |> List.filter static
+    |> List.find_map (fun (d : Decl.t) ->
+           assigns d.var code
+           ||| fun () ->
+           find_target
+             (Expr.find_map (function
+               | Expr.UnaryOperator { opcode = "&"; child; _ } when rooted d.var child ->
+                   Some (Variable.location d.var)
+               | _ -> None))
+             code
+           |> Option.map (fun (_ : Location.t) -> Variable.location d.var))
+
   (* A store to a member of an address that rewriting could not name,
      [(c ? p : q)->f = v], is still an assignment after rewriting, and no
      later stage turns it into an access. A name, [this] included, is never

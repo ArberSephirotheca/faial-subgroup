@@ -1992,6 +1992,9 @@ module Make (L : Logger) = struct
                                match D_lang.Stmt.local_address k.code with
                                | Some l -> Some (unsupported "pointer to a local" l)
                                | None -> (
+                               match D_lang.Stmt.written_static_local k.code with
+                               | Some l -> Some (unsupported "static local that the code writes" l)
+                               | None -> (
                                match
                                  D_lang.Stmt.copy_address
                                    ~resolved:(fun func args ->
@@ -2020,7 +2023,7 @@ module Make (L : Logger) = struct
                                             Option.bind what (fun what ->
                                                 D_lang.Stmt.assigns p.ty_var.name k.code
                                                 |> Option.map (unsupported what)))
-                                   else None)))))));
+                                   else None))))))));
       } )
 
   let parse_program ?(policy = Opaque_call_policy.default)
