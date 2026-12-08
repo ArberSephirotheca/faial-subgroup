@@ -34,6 +34,37 @@ let parse_int_literal (s : string) : int =
   | Ok _ -> Alcotest.failf "parse_expr: expected IntegerLiteral for %s" s
   | Error e -> Alcotest.failf "parse_expr failed: %s" (Rjson.error_to_string e)
 
+(* [i++] gives the old value, [(i = i + 1) - 1]; [--i] the new one; and an
+   increment without [isPostfix] comes from an older translator, which
+   would make [i++] read as [++i], so it is refused. *)
+let increment ?(postfix : bool option) (op : string) : Yojson.Basic.t =
+  let int = `Assoc [ ("qualType", `String "int") ] in
+  `Assoc
+    ([
+       ("kind", `String "UnaryOperator");
+       ("opcode", `String op);
+       ("type", int);
+       ( "inner",
+         `List [ `Assoc [ ("kind", `String "IntegerLiteral"); ("value", `String "5"); ("type", int) ] ] );
+     ]
+    @ match postfix with Some b -> [ ("isPostfix", `Bool b) ] | None -> [])
+
+let test_postfix_increment_gives_old_value () : unit =
+  (match C_lang.parse_expr (increment ~postfix:true "++") with
+  | Ok
+      (BinaryOperator
+         { opcode = "-"; lhs = BinaryOperator { opcode = "="; _ }; rhs = IntegerLiteral 1; _ }) ->
+      ()
+  | Ok e -> Alcotest.failf "postfix ++ parsed as %s" (C_lang.Expr.to_string e)
+  | Error e -> Alcotest.failf "postfix ++ failed: %s" (Rjson.error_to_string e));
+  (match C_lang.parse_expr (increment ~postfix:false "--") with
+  | Ok (BinaryOperator { opcode = "="; rhs = BinaryOperator { opcode = "-"; _ }; _ }) -> ()
+  | Ok e -> Alcotest.failf "prefix -- parsed as %s" (C_lang.Expr.to_string e)
+  | Error e -> Alcotest.failf "prefix -- failed: %s" (Rjson.error_to_string e));
+  match C_lang.parse_expr (increment "++") with
+  | Error _ -> ()
+  | Ok _ -> Alcotest.fail "an increment without isPostfix must be refused"
+
 let test_integer_literal_parses_ocaml_int_range () : unit =
   Alcotest.(check int) "small positive" 42 (parse_int_literal "42");
   Alcotest.(check int) "small negative" (-42) (parse_int_literal "-42");
@@ -433,6 +464,8 @@ let test_and_rhs_read_is_guarded () : unit =
 
 let tests : unit Alcotest.test_case list =
   [
+    ( "postfix increment gives the old value", `Quick,
+      test_postfix_increment_gives_old_value );
     ("last + skip_last", `Quick, test_last_and_skip_last);
     ( "IntegerLiteral: OCaml int range",
       `Quick,

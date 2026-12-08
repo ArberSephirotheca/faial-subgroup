@@ -277,6 +277,7 @@ let test_normalized_increment () =
       [
         ("kind", `String "UnaryOperator");
         ("opcode", `String "++");
+        ("isPostfix", `Bool true);
         ("type", `Assoc [ ("qualType", `String "unsigned int") ]);
         ( "inner",
           `List

@@ -17,6 +17,9 @@
 
 # Local opam switch
 /_opam
+
+# The pinned CUDA translator (scripts/build_translator.sh)
+/_translator/
 /faial-cost-prover
 
 # Python bytecode cache from running --pyz3 output modules
