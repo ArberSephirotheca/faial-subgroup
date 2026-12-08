@@ -1426,6 +1426,16 @@ let run (a : t) : App_analysis.t list =
              new_sites
            |> Option.value ~default:"?"
          in
+         (* The escape that makes a site not uniform, when that is the
+            cause. *)
+         let escape (l : string) : string =
+           List.find_map
+             (fun (r : Participation.site) ->
+               if at r.location = l then r.escape else None)
+             new_sites
+           |> Option.fold ~none:"" ~some:(fun e ->
+                  "(" ^ Sync.escape_to_string e ^ ")")
+         in
          List.map fst old_sites @ List.map fst new_at
          |> List.sort_uniq String.compare
          |> List.iter (fun l ->
@@ -1435,8 +1445,9 @@ let run (a : t) : App_analysis.t list =
                 let o, n = (pick old_sites, pick new_at) in
                 if o <> n then
                   shadow
-                    (Printf.sprintf "participation site=%s op=%s collector=%s protocol=%s"
-                       l (operation l) o n))
+                    (Printf.sprintf "participation site=%s op=%s collector=%s protocol=%s%s"
+                       l (operation l) o n
+                       (if n = "not_uniform" then escape l else "")))
      | _ -> ());
     (if
        (not vulkan) && (not conditional_barrier)

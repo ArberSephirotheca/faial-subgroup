@@ -91,6 +91,76 @@ let test_sites () : unit =
     (verdicts
        (Code.Seq (site, Code.If (n_lt tid_x (Num 5), barrier, Skip))))
 
+(* What takes a thread away from each site: the escape, or else the
+   verdict. *)
+let reasons (code : Code.t) : string list =
+  P.check ~warp_size:32 ~block_dim:(Dim3.make ~x:64 ~y:1 ()) (kernel ~x:64 ~y:1 code)
+  |> List.map (fun (s : P.site) ->
+         match s.escape with
+         | Some e -> Sync.escape_to_string e
+         | None -> P.verdict_to_string s.verdict)
+
+(* The rule is that of the complete warp: a thread that left with [return]
+   or [break] is absent from the sites that it does not run. *)
+let test_escapes () : unit =
+  let leave (e : Sync.escape) : Code.t = Code.Sync (Sync.warp_escape e) in
+  let even = n_eq (n_mod tid_x (Num 2)) (Num 0) in
+  let param = n_gt n (Num 3) in
+  let i : nexp = Var (var "i") in
+  let seq = Code.seq in
+  let if_ c p = Code.If (c, p, Skip) in
+  check "after a return that some lanes take" [ "return" ]
+    (reasons (seq (if_ even (leave Return)) site));
+  check "after a return that the warp takes together" [ "uniform" ]
+    (reasons (seq (if_ param (leave Return)) site));
+  check "before a return" [ "uniform" ]
+    (reasons (seq site (if_ even (leave Return))));
+  check "in the other branch of a return" [ "uniform" ]
+    (reasons (Code.If (param, if_ even (leave Return), site)));
+  check "after a branch with a return" [ "return" ]
+    (reasons (seq (if_ param (if_ even (leave Return))) site));
+  check "before a return, in a loop: a later iteration is after it" [ "return" ]
+    (reasons (loop "i" n (seq site (if_ even (leave Return)))));
+  check "after a loop with a return" [ "return" ]
+    (reasons (seq (loop "i" n (if_ even (leave Return))) site));
+  (* The site in the loop is not uniform; the one after the loop is, as
+     every lane is back there. *)
+  check "a break that the lanes take in different iterations"
+    [ "break"; "uniform" ]
+    (reasons
+       (seq
+          (loop "i" n (seq site (if_ (n_eq i (n_mod tid_x (Num 4))) (leave Break))))
+          site));
+  check "a break on the loop variable alone" [ "uniform" ]
+    (reasons (loop "i" n (seq site (if_ (n_eq i (Num 2)) (leave Break)))));
+  check "a break of an inner loop" [ "uniform" ]
+    (reasons (loop "i" n (seq (loop "j" n (if_ even (leave Break))) site)));
+  check "a return in an inner loop" [ "return" ]
+    (reasons (loop "i" n (seq (loop "j" n (if_ even (leave Return))) site)));
+  check "after a continue" [ "continue" ]
+    (reasons (loop "i" n (seq (if_ even (leave Continue)) site)));
+  (* The lane is back in the next iteration. *)
+  check "before a continue" [ "uniform" ]
+    (reasons (loop "i" n (seq site (if_ even (leave Continue)))));
+  check "after a loop with a continue" [ "uniform" ]
+    (reasons (seq (loop "i" n (if_ even (leave Continue))) site));
+  (* A [return] in a helper function takes a lane to the end of the code
+     of the call, not out of the kernel. *)
+  let rejoin (k : int) : Code.t = Code.Sync (Sync.warp_rejoin k) in
+  let helper (k : int) (rest : Code.t) : Code.t =
+    seq (loop "j" n (if_ even (leave (Leave k)))) (seq rest (rejoin k))
+  in
+  check "in a helper, after its return; and after the call"
+    [ "helper return"; "uniform" ]
+    (reasons (seq (helper 1 site) site));
+  check "after a call in a loop, in the next iteration" [ "uniform" ]
+    (reasons (loop "i" n (seq site (helper 1 Skip))));
+  check "in a helper, after a call that it makes" [ "helper return" ]
+    (reasons (helper 1 (seq (helper 2 Skip) site)));
+  (* A site that the lanes do not reach together has no escape to name. *)
+  check "the condition of the site comes first" [ "not_uniform" ]
+    (reasons (seq (if_ even (leave Return)) (if_ even site)))
+
 let () =
   Alcotest.run "participation"
     [
@@ -100,5 +170,6 @@ let () =
           ("loops", `Quick, test_loops);
           ("warp index", `Quick, test_warp_index);
           ("sites", `Quick, test_sites);
+          ("escapes", `Quick, test_escapes);
         ] );
     ]

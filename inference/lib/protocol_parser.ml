@@ -14,8 +14,8 @@ module Make (L : Logger.Logger) = struct
   module D = D_to_imp.Make (L)
 
   let imp_of_d_program ?(ignore_asserts = false)
-      ?(opaque_calls = Opaque_call_policy.default) (options : Gv_parser.t)
-      (program : D_lang.Program.t) : imp_kernel t =
+      ?(opaque_calls = Opaque_call_policy.default) ?(warp_sites = false)
+      (options : Gv_parser.t) (program : D_lang.Program.t) : imp_kernel t =
     (* The subgroup route names same-named kernels in the same way, from
        the same program, so the two routes agree on each kernel's name. *)
     let program, _ =
@@ -24,7 +24,7 @@ module Make (L : Logger.Logger) = struct
     in
     let kernels =
       Phase_timer.measure "inference/d-to-imp" (fun () ->
-          D.parse_program ~policy:opaque_calls program)
+          D.parse_program ~policy:opaque_calls ~warp_escapes:warp_sites program)
     in
     let kernels =
       if ignore_asserts then List.map Imp.Kernel.remove_global_asserts kernels
@@ -65,7 +65,7 @@ module Make (L : Logger.Logger) = struct
         D_to_imp.mark_warp_barriers ~sites:warp_sites program
       else program
     in
-    imp_of_d_program ~ignore_asserts ~opaque_calls options program
+    imp_of_d_program ~ignore_asserts ~opaque_calls ~warp_sites options program
     |> proto_of_imp ~only_globals ~rules ?infer_cond_bound ?only_kernel
 
   (* Shared JSON-to-Imp pipeline used by both [cu_to_imp] (live cu-to-json

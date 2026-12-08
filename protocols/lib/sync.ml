@@ -26,16 +26,32 @@ type t = {
   id : Exp.nexp;
   participants : Exp.nexp option;
   loc : Location.t option;
-  (* The warp operation that the statement stands for, when it is a warp
-     site: see [warp_site]. *)
-  site : site option;
+  (* What the statement is for the participation check, when it is one of
+     its points: see [warp_site] and [warp_escape]. *)
+  site : point option;
 }
+
+and point = Site of site | Escape of escape | Rejoin of int
 
 (* A warp site: a point that every thread of a warp must reach together,
    [__syncwarp] or a warp collective ([__shfl_sync], [__ballot_sync], a WMMA
    operation). [full_mask] says whether its participation mask is known to
    name the whole warp (a collective without a mask argument has one). *)
 and site = { operation : string; full_mask : bool }
+
+(* A point where a thread leaves the code that follows it: [Return] leaves
+   the kernel, [Break] the innermost loop, [Continue] the iteration of the
+   innermost loop. [Leave n] is a [return] in a helper function: the thread
+   leaves the code of that call, up to the point [Rejoin n] at its end. A
+   thread that leaves is absent from the warp sites that it does not run,
+   so the participation check must know where threads can leave. *)
+and escape = Return | Break | Continue | Leave of int
+
+let escape_to_string : escape -> string = function
+  | Return -> "return"
+  | Break -> "break"
+  | Continue -> "continue"
+  | Leave _ -> "helper return"
 
 let syncthreads_id : Exp.nexp = Exp.Num 0
 
@@ -68,7 +84,7 @@ let syncwarp ?loc () : t =
     id = syncwarp_id;
     participants = None;
     loc;
-    site = Some { operation = "__syncwarp"; full_mask = true };
+    site = Some (Site { operation = "__syncwarp"; full_mask = true });
   }
 
 let is_syncwarp (s : t) : bool =
@@ -86,12 +102,38 @@ let warp_site ?loc ~(operation : string) ~(full_mask : bool) () : t =
     id = warp_site_id;
     participants = None;
     loc;
-    site = Some { operation; full_mask };
+    site = Some (Site { operation; full_mask });
+  }
+
+(* The mark of an escape. Like [warp_site], it orders nothing and exists
+   only in the protocol that the participation check reads. *)
+let warp_escape ?loc (escape : escape) : t =
+  {
+    mode = Mode.Arrive;
+    id = warp_site_id;
+    participants = None;
+    loc;
+    site = Some (Escape escape);
+  }
+
+(* The end of the code of a call to the helper function [n]: the threads
+   that left it with [Leave n] are back. *)
+let warp_rejoin ?loc (n : int) : t =
+  {
+    mode = Mode.Arrive;
+    id = warp_site_id;
+    participants = None;
+    loc;
+    site = Some (Rejoin n);
   }
 
 (* The warp site a statement stands for: a marked collective, or a
    full-mask [__syncwarp] barrier. *)
-let site_opt (s : t) : site option = s.site
+let site_opt (s : t) : site option =
+  match s.site with Some (Site site) -> Some site | _ -> None
+
+let escape_opt (s : t) : escape option =
+  match s.site with Some (Escape e) -> Some e | _ -> None
 
 let to_string (s : t) : string =
   if is_syncthreads s then "__syncthreads"

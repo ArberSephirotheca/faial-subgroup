@@ -2009,7 +2009,7 @@ module Make (L : Logger) = struct
        @ List.map (fun n -> line "-" n accumulated) only_accumulated)
 
   let parse_kernel ?(report = fun (_ : unit -> string) -> ())
-      (ctx : Context.t) (k : D_lang.Kernel.t) :
+      ?(warp_escapes = false) (ctx : Context.t) (k : D_lang.Kernel.t) :
       Context.t * Imp.Kernel.t =
     let unsupported_async, _ =
       D_lang.Stmt.st_map
@@ -2088,7 +2088,7 @@ module Make (L : Logger) = struct
         k.code initial in
       infer_stmt ~private_scalars ~decomposed ~regions ctx k.code
       |> Imp.Atomic_seed_read.rewrite
-      |> Infer_stmt.infer ~helper:(k.attribute = Auxiliary)
+      |> Infer_stmt.infer ~helper:(k.attribute = Auxiliary) ~escapes:warp_escapes
     in
     report (fun () -> type_tree_report ctx k parameters);
     (* type parameters become global variables because c-t-j doesn't represent
@@ -2190,8 +2190,11 @@ module Make (L : Logger) = struct
                                    else None))))))));
       } )
 
+  (* [~warp_escapes:true] keeps the marks of [return], [break] and
+     [continue] ([Infer_stmt.to_stmt]), for the protocol that the
+     participation check reads. *)
   let parse_program ?(policy = Opaque_call_policy.default)
-      ?(report = fun (_ : unit -> string) -> ())
+      ?(report = fun (_ : unit -> string) -> ()) ?(warp_escapes = false)
       (p : D_lang.Program.t) : Imp.Kernel.t list =
     (* Hoist C++ lambdas into synthetic [D_lang.Kernel.t] entries with
        [Auxiliary] visibility before parsing. The synthetic kernels
@@ -2266,7 +2269,7 @@ module Make (L : Logger) = struct
           in
           parse_p b l
       | Kernel k :: l ->
-          let ctx, k = parse_kernel ~report ctx k in
+          let ctx, k = parse_kernel ~report ~warp_escapes ctx k in
           let ks = parse_p ctx l in
           k :: ks
       | Prototype _ :: l -> parse_p ctx l

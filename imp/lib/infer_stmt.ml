@@ -89,9 +89,21 @@ let rec exits (s : t) : bool * bool =
       (b1 || b2, c1 || c2)
   | _ -> (false, false)
 
-let rec to_stmt : t -> Stmt.t =
+(* With [~escapes:true], for the protocol that the participation check
+   reads, each [return], [break] and [continue] that stays in the code
+   leaves a mark ([Sync.warp_escape]) where it runs. The code after one is
+   not always under its condition here (a [break] does not stop the later
+   iterations, a [return] in a branch does not stop the code after the
+   branch), so the check cannot tell from the conditions alone which
+   threads are gone. [leave] is the mark of a [return]: it leaves the
+   kernel, or the helper function that the code is the body of. *)
+let rec to_stmt ?(escapes = false) ?(leave = Sync.Return) (s : t) : Stmt.t =
   let open Infer_exp in
-  function
+  let to_stmt = to_stmt ~escapes ~leave in
+  let mark (e : Sync.escape) : Stmt.t =
+    if escapes then Sync (Sync.warp_escape e) else Skip
+  in
+  match s with
   | Skip -> Skip
   | Seq (p, q) -> Seq (to_stmt p, to_stmt q)
   | Sync s -> Sync s
@@ -136,8 +148,15 @@ let rec to_stmt : t -> Stmt.t =
       Infer_exp.unknowns
         (let* data = to_nexp data in
          return (Stmt.assign ty var data))
-  | If (e, (Break | Return None | Continue), Skip) ->
-      ret_assert (Infer_exp.BExp (Infer_exp.not_ e)) Local
+  | If (e, ((Break | Return None | Continue) as jump), Skip) ->
+      let guard = ret_assert (Infer_exp.BExp (Infer_exp.not_ e)) Local in
+      if escapes then
+        Stmt.seq
+          (Infer_exp.unknowns
+             (let* e = to_bexp e in
+              return (Stmt.if_ e (to_stmt jump) Skip)))
+          guard
+      else guard
   | If (e, p, q) ->
       Infer_exp.unknowns
         (let* e = to_bexp e in
@@ -162,9 +181,9 @@ let rec to_stmt : t -> Stmt.t =
       Infer_exp.unknowns
         (let* args = State.list_map Infer_exp.to_nexp args in
          return (Stmt.Call { result; id; args }))
-  | Break -> Skip
-  | Continue -> Skip
-  | Return _ -> Skip
+  | Break -> mark Break
+  | Continue -> mark Continue
+  | Return _ -> mark leave
 
 (** If-conversion of conditional assignments: a scalar reassigned inside a
     straight-line [If] branch is lifted to a single [NIf]-valued assignment after
@@ -438,6 +457,10 @@ module Return_elim = struct
     if size s' > 4 * size s + 16 then raise Unsupported else s'
 end
 
+(* The helper functions lowered with escape marks, counted: each has its
+   own number for [Sync.Leave]. *)
+let helper_count : int ref = ref 0
+
 (** The infer function generates the Stmt.t code as well the value being
     returned if any. The value is the final [return e] when no earlier
     statement returns one. Returns in branches become one result variable
@@ -478,16 +501,25 @@ let rec attach_init (s : t) : t =
    returns in branches become branches over the code after them, as for a
    value ([Return_elim]); a return that this cannot rewrite, in a loop, is
    dropped, which only adds behaviors. A kernel keeps the assertion:
-   nothing follows its body. *)
-let rec drop_returns : t -> t = function
-  | Return None -> Skip
-  | Seq (p, q) -> Seq (drop_returns p, drop_returns q)
-  | If (c, p, q) -> If (c, drop_returns p, drop_returns q)
-  | While (c, p) -> While (c, drop_returns p)
-  | DoWhile (c, p) -> DoWhile (c, drop_returns p)
-  | For f -> For { f with body = drop_returns f.body }
-  | Foreach f -> Foreach { f with body = drop_returns f.body }
-  | s -> s
+   nothing follows its body. With [~mark] a dropped return leaves that
+   mark ([to_stmt]), except the last statement of the helper, which ends
+   it for every thread. *)
+let drop_returns ?(mark : Sync.escape option) (s : t) : t =
+  (* [last] says that the statement is the last one of the helper. *)
+  let rec drop (last : bool) : t -> t = function
+    | Return None -> (
+        match mark with
+        | Some e when not last -> Sync (Sync.warp_escape e)
+        | _ -> Skip)
+    | Seq (p, q) -> Seq (drop false p, drop last q)
+    | If (c, p, q) -> If (c, drop false p, drop false q)
+    | While (c, p) -> While (c, drop false p)
+    | DoWhile (c, p) -> DoWhile (c, drop false p)
+    | For f -> For { f with body = drop false f.body }
+    | Foreach f -> Foreach { f with body = drop false f.body }
+    | s -> s
+  in
+  drop true s
 
 let rec has_void_return : t -> bool = function
   | Return None -> true
@@ -496,13 +528,24 @@ let rec has_void_return : t -> bool = function
   | For { body; _ } -> has_void_return body
   | _ -> false
 
-let infer ?(helper = false) (s : t) : Stmt.t * Exp.nexp option =
+let infer ?(helper = false) ?(escapes = false) (s : t) :
+    Stmt.t * Exp.nexp option =
+  (* A [return] that stays in the code of a helper takes the thread to the
+     end of that code, where [Sync.warp_rejoin] says that it is back. *)
+  let leave : Sync.escape =
+    if helper && escapes then (
+      incr helper_count;
+      Leave !helper_count)
+    else Return
+  in
+  let to_stmt = to_stmt ~escapes ~leave in
   let s = attach_init s in
   let s =
     if helper && (not (returns_value s)) && has_void_return s then
       match Return_elim.rewrite (Variable.from_name "@unused") s with
       | s' -> s'
-      | exception Return_elim.Unsupported -> drop_returns s
+      | exception Return_elim.Unsupported ->
+          drop_returns ?mark:(if escapes then Some leave else None) s
     else s
   in
   let only_final =
@@ -529,9 +572,21 @@ let infer ?(helper = false) (s : t) : Stmt.t * Exp.nexp option =
     | Return (Some e) ->
         let decls, _ = Infer_exp.decls (Infer_exp.to_nexp e) in
         (decls, None)
+    (* The last statement ends the code for every thread that is there:
+       it is not an escape. *)
+    | Return None -> (Skip, None)
     | s -> (to_stmt s, None)
   in
-  (Stmt.seq (to_stmt code) post, ret)
+  let code = Stmt.seq (to_stmt code) post in
+  let rec leaves : Stmt.t -> bool = function
+    | Sync s -> Sync.escape_opt s = Some leave
+    | Seq (p, q) | If (_, p, q) -> leaves p || leaves q
+    | For (_, p) | Star p -> leaves p
+    | _ -> false
+  in
+  match leave with
+  | Leave n when leaves code -> (Stmt.seq code (Sync (Sync.warp_rejoin n)), ret)
+  | _ -> (code, ret)
 
 let path_to_string (p : Infer_exp.t Field_path.t) : string =
   Field_path.to_name
