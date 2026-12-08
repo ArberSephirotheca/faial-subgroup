@@ -39,15 +39,18 @@ extension.
 
 The CUDA translator is the c-to-json fork in `third_party/c-to-json` (a git
 submodule on its `faial-subgroup-toolchain` branch, the version the examples
-expect). It needs LLVM/Clang with `llvm-config` on `PATH`. Build and install
-it once:
+expect). It needs LLVM/Clang with `llvm-config` on `PATH`. Build it into
+`_translator/` after each change of the pin:
 
 ```bash
 export PATH="$(brew --prefix llvm@20)/bin:$PATH"   # macOS with Homebrew
 git submodule update --init third_party/c-to-json
-make -C third_party/c-to-json install DESTDIR="$HOME/.local/c-to-json"
-export PATH="$HOME/.local/c-to-json/bin:$PATH"
+scripts/build_translator.sh
+export PATH="$PWD/_translator/bin:$PATH"
 ```
+
+`_translator/REVISION` records the commit it was built from. Faial refuses
+the output of an older translator that does not mark postfix `++`/`--`.
 
 With `cu-to-json` on `PATH`, a small checked-in example can be run as follows:
 
