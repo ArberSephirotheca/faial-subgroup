@@ -249,10 +249,11 @@ stores through or copies (a read through it gives an unknown value), a
 pointer into an element's member (`unsigned *p = &r[0].a;`, a member
 array, a sub-struct), and a store to a reference parameter's member or to
 a method's object in a function with a barrier, are rejected.
-One is still open on the CUDA routes: a postfix `++` or `--` whose value is
-used (`y[i--]`, `while (i-- > 0)`) gives the new value, not the old one,
-because `cu-to-json` does not say which form it is. A race through that
-value can go unreported.
+Builds before PR #42 gave a postfix `++` or `--` whose value is used
+(`y[i--]`, `while (i-- > 0)`) the new value, not the old one, on the CUDA
+routes: `cu-to-json` did not say which form it is. The translator pinned in
+`third_party/c-to-json` now marks the postfix form; an older translator
+gives the old behavior, so use the pinned one.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

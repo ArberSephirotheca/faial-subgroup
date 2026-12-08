@@ -338,6 +338,7 @@ let rec parse_expr (j : json) : c_expr j_result =
       Ok (CXXDeleteExpr { arg; ty = J_type.parse ty })
   | "UnaryOperator" ->
       let* op = with_field "opcode" cast_string o in
+      let* postfix = with_field_or "isPostfix" cast_bool false o in
       let* c = with_field "inner" (cast_list_1 parse_expr) o in
       let* ty = get_field "type" o in
       let inc o =
@@ -356,10 +357,16 @@ let rec parse_expr (j : json) : c_expr j_result =
                 };
           }
       in
+      (* A postfix [i++] gives the old value ([c_expr_drop_value]). *)
+      let old_value (back : string) (e : c_expr) : c_expr =
+        if postfix then
+          BinaryOperator { ty = J_type.parse ty; opcode = back; lhs = e; rhs = IntegerLiteral 1 }
+        else e
+      in
       Ok
         (match op with
-        | "++" -> inc "+"
-        | "--" -> inc "-"
+        | "++" -> old_value "-" (inc "+")
+        | "--" -> old_value "+" (inc "-")
         | "+" -> c
         | "-" -> (
             match c with
@@ -926,7 +933,7 @@ and parse_stmt (j : json) : c_stmt j_result =
               let* inc = wrap_opt parse_expr "inc" inc in
               let inc =
                 inc
-                |> Option.map (fun e -> SExpr e)
+                |> Option.map (fun e -> SExpr (c_expr_drop_value e))
                 |> Option.value ~default:Skip
               in
               let* body = wrap parse_stmt "body" body in

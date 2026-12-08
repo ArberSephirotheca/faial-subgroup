@@ -500,4 +500,5 @@ let compound (ty : Ty.t) (lhs : t) (opcode : string) (rhs : t) : t =
   BinaryOperator
     { ty; opcode = "="; lhs; rhs = BinaryOperator { ty; opcode; lhs; rhs } }
 
+let drop_value : t -> t = c_expr_drop_value
 let parse : Parse_util.json -> t Parse_util.j_result = Parsers.parse_expr
