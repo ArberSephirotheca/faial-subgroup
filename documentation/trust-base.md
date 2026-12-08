@@ -252,8 +252,9 @@ a method's object in a function with a barrier, are rejected.
 Builds before PR #42 gave a postfix `++` or `--` whose value is used
 (`y[i--]`, `while (i-- > 0)`) the new value, not the old one, on the CUDA
 routes: `cu-to-json` did not say which form it is. The translator pinned in
-`third_party/c-to-json` now marks the postfix form; an older translator
-gives the old behavior, so use the pinned one.
+`third_party/c-to-json` now marks every `++` and `--` as postfix or not, and
+Faial refuses the output of an older translator, which would bring the bug
+back (`scripts/build_translator.sh` builds the pinned one).
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a

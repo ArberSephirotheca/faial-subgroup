@@ -338,7 +338,23 @@ let rec parse_expr (j : json) : c_expr j_result =
       Ok (CXXDeleteExpr { arg; ty = J_type.parse ty })
   | "UnaryOperator" ->
       let* op = with_field "opcode" cast_string o in
-      let* postfix = with_field_or "isPostfix" cast_bool false o in
+      let* postfix =
+        match op with
+        | "++" | "--" -> (
+            (* The translator writes [isPostfix] on every increment and
+               decrement. An older one leaves it out, and [i++] would then
+               read as [++i] and give the new value: refuse it. *)
+            let* postfix = with_opt_field "isPostfix" cast_bool o in
+            match postfix with
+            | Some b -> Ok b
+            | None ->
+                root_cause
+                  ("cu-to-json is too old: an increment or decrement has no \"isPostfix\" "
+                   ^ "field; use the translator pinned in third_party/c-to-json "
+                   ^ "(scripts/build_translator.sh)")
+                  j)
+        | _ -> Ok false
+      in
       let* c = with_field "inner" (cast_list_1 parse_expr) o in
       let* ty = get_field "type" o in
       let inc o =
