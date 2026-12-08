@@ -1901,9 +1901,12 @@ module Make (L : Logger) = struct
     let code, return =
       let add_decl locals (d : D_lang.Decl.t) =
         let ty = Context.resolve d.ty ctx in
+        (* The translator's storage fact on an automatic local is not an
+           attribute that makes it shared; a static local stays shared. *)
+        let attrs = List.filter (fun a -> a <> "faial_storage_automatic") d.attrs in
         let value =
           if Variable.Map.mem d.var locals || Params.mem d.var ctx.globals
-             || Variable.Map.mem d.var regions || d.attrs <> []
+             || Variable.Map.mem d.var regions || attrs <> []
              || Ty.to_scalar ty = None then None else Some ty
         in
         Variable.Map.add d.var value locals
