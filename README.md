@@ -49,8 +49,9 @@ scripts/build_translator.sh
 export PATH="$PWD/_translator/bin:$PATH"
 ```
 
-`_translator/REVISION` records the commit it was built from. Faial refuses
-the output of an older translator that does not mark postfix `++`/`--`.
+The script writes the commit it built to a `REVISION` file in `_translator/`.
+Faial refuses the output of an older translator that does not mark postfix
+`++`/`--`.
 
 With `cu-to-json` on `PATH`, a small checked-in example can be run as follows:
 
