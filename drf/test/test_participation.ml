@@ -161,6 +161,20 @@ let test_escapes () : unit =
   check "the condition of the site comes first" [ "not_uniform" ]
     (reasons (seq (if_ even (leave Return)) (if_ even site)))
 
+(* In a block of 32 by 8 each row is a warp. The check needs the block
+   size for that: without it, it has no relation between the row and the
+   warp. *)
+let test_rows () : unit =
+  let in_row = Code.If (n_lt (Var Variable.tid_y) n, site, Skip) in
+  check "a condition on the row, in a block of 32 by 8" [ "uniform" ]
+    (verdicts ~x:32 ~y:8 in_row);
+  check "the same in a block of 16 by 8" [ "not_uniform" ]
+    (verdicts ~x:16 ~y:8 in_row);
+  check "the same when the check does not have the block size"
+    [ "not_uniform" ]
+    (P.check ~warp_size:32 (kernel ~x:32 ~y:8 in_row)
+    |> List.map (fun (s : P.site) -> P.verdict_to_string s.verdict))
+
 let () =
   Alcotest.run "participation"
     [
@@ -171,5 +185,6 @@ let () =
           ("warp index", `Quick, test_warp_index);
           ("sites", `Quick, test_sites);
           ("escapes", `Quick, test_escapes);
+          ("rows", `Quick, test_rows);
         ] );
     ]

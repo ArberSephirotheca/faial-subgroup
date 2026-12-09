@@ -1411,7 +1411,8 @@ let run (a : t) : App_analysis.t list =
          in
          let new_sites =
            Participation.check ?timeout:a.timeout ?logic:a.logic
-             ?block_dim:a.block_dim ~warp_size prepared
+             ?block_dim:(launch_block_dim Architecture.Block a site_protocol)
+             ~warp_size prepared
          in
          let new_at =
            List.map

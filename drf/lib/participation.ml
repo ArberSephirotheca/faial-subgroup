@@ -182,7 +182,10 @@ let is_uniform ?timeout ?logic ?(block_dim : Dim3.t option) ~(warp_size : int)
 
 (* The warp sites of a kernel, in source order, each with its verdict.
    [kernel] is the protocol that keeps the sites and the escapes, with the
-   launch applied and no two variables under one name. *)
+   launch applied and no two variables under one name. [block_dim] is the
+   block size of the launch when all of it is known: the kernel has its
+   numbers in place of the names then, and the warp relation needs the
+   same numbers. *)
 let check ?timeout ?logic ?block_dim ~(warp_size : int) (kernel : Kernel.t) :
     site list =
   let thread_locals =
