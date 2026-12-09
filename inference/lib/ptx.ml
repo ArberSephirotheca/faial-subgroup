@@ -87,5 +87,5 @@ let parse
       | None -> Some None
       | Some tok -> Option.map Option.some (resolve_token operands tok)
     in
-    Some Sync.{ mode; id; participants; loc }
+    Some Sync.{ mode; id; participants; loc; site = None }
   else None

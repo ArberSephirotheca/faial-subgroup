@@ -13,6 +13,10 @@ module StringMap = Common.StringMap
 type subgroup_kernel = {
   subgroup : Subgroup_source.subgroup_kernel;
   loop_protocol : Protocols.Kernel.t;
+  (* The protocol that also keeps the warp sites, for the participation
+     check on the protocol ([Participation]), which runs in shadow for now:
+     the source collector still decides. Absent on the GLSL route. *)
+  site_protocol : Protocols.Kernel.t option;
 }
 
 type kernel =
@@ -40,7 +44,12 @@ let with_kernel_name (name : string) : kernel -> kernel = function
       in
       let subgroup = { kernel.subgroup with matrix_kernel } in
       let loop_protocol = { kernel.loop_protocol with name } in
-      Subgroup_kernel { subgroup; loop_protocol }
+      let site_protocol =
+        Option.map
+          (fun (k : Protocols.Kernel.t) -> { k with name })
+          kernel.site_protocol
+      in
+      Subgroup_kernel { subgroup; loop_protocol; site_protocol }
 
 (* The pipeline stages [--stop-at] can target. Mirrors the order in
    [translate]: each stage prints what's left after its own
@@ -412,6 +421,7 @@ let subgroup_target_config ~(block_dim : Dim3.t option) (subgroup_size : int)
 let kernel_of_routed ~rejected
     ~(ordinary_kernels : Protocols.Kernel.t StringMap.t)
     ~(loop_kernels : Protocols.Kernel.t StringMap.t)
+    ~(site_kernels : Protocols.Kernel.t StringMap.t)
     (kernel : Subgroup_source.routed_kernel) : kernel option =
   let rejected_name name =
     List.exists (fun (r : Imp.Rejected_kernel.t) -> r.kernel = name) rejected
@@ -432,7 +442,11 @@ let kernel_of_routed ~rejected
           exit 2)
   | Subgroup_source.Subgroup_matrix subgroup -> (
       match StringMap.find_opt subgroup.matrix_kernel.name loop_kernels with
-      | Some loop_protocol -> Some (Subgroup_kernel { subgroup; loop_protocol })
+      | Some loop_protocol ->
+          let site_protocol =
+            StringMap.find_opt subgroup.matrix_kernel.name site_kernels
+          in
+          Some (Subgroup_kernel { subgroup; loop_protocol; site_protocol })
       | None when rejected_name subgroup.matrix_kernel.name -> None
       | None ->
           Logger.Colors.error (fun () ->
@@ -504,7 +518,8 @@ let parse_glsl_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
             | W_subgroup_source.Subgroup subgroup ->
                 protocol subgroup.matrix_kernel.name
                 |> Option.map (fun loop_protocol ->
-                    Subgroup_kernel { subgroup; loop_protocol }));
+                    Subgroup_kernel
+                      { subgroup; loop_protocol; site_protocol = None }));
       }
 
 let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
@@ -564,6 +579,22 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
           |> by_name
         else ordinary_kernels
       in
+      (* The same protocol with a statement at each warp site. It is lowered
+         apart, so that the sites cannot change the protocol of the memory
+         check. *)
+      let site_kernels =
+        if
+          List.exists
+            (function Subgroup_source.Subgroup_matrix _ -> true | _ -> false)
+            routed
+        then
+          (Protocol_parser.Silent.d_program_to_proto ~opaque_calls
+             ~infer_cond_bound ?only_kernel ~ignore_asserts ~rules
+             ~warp_sites:true options program)
+            .kernels
+          |> by_name
+        else StringMap.empty
+      in
       {
         options;
         rejected = ordinary.rejected;
@@ -571,7 +602,7 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
           routed
           |> List.filter_map
                (kernel_of_routed ~rejected:ordinary.rejected ~ordinary_kernels
-                  ~loop_kernels);
+                  ~loop_kernels ~site_kernels);
       }
 
 let parse_without_subgroup_config ~filename ~block_dim ~grid_dim ~includes
@@ -1349,6 +1380,92 @@ let run (a : t) : App_analysis.t list =
               ^ Subgroup_uniformity.error_to_string error);
           exit 2
     in
+    (* Shadow run of the checks that will replace the source collector: the
+       participation check on the protocol, and the protocol alone for
+       memory. The verdicts above stand; a line on stderr records each
+       difference. *)
+    let shadow (line : string) : unit =
+      prerr_endline ("shadow: kernel=" ^ kernel.name ^ " " ^ line)
+    in
+    (match (routed.site_protocol, a.subgroup_size) with
+     | Some site_protocol, Some warp_size when not vulkan ->
+         let prepared =
+           site_protocol
+           |> map_stage Architecture.Block { a with only_true_data_races = false }
+           |> fun (k : Protocols.Kernel.t) ->
+           { k with code = Code.vars_distinct k.code (Protocols.Kernel.parameter_set k) }
+         in
+         let at (l : Location.t option) : string =
+           Option.fold ~none:"?" ~some:Location.to_string l
+         in
+         let worst (verdicts : bool list) : string =
+           match verdicts with
+           | [] -> "absent"
+           | l -> if List.for_all Fun.id l then "uniform" else "not_uniform"
+         in
+         let old_sites =
+           Subgroup_uniformity.sites uniformity
+           |> List.map (fun (r : Subgroup_uniformity.site_result) ->
+                  ( at (SM.Site.location_opt r.site),
+                    Subgroup_uniformity.outcome_is_drf r.outcome ))
+         in
+         let new_sites =
+           Participation.check ?timeout:a.timeout ?logic:a.logic
+             ?block_dim:(launch_block_dim Architecture.Block a site_protocol)
+             ~warp_size prepared
+         in
+         let new_at =
+           List.map
+             (fun (r : Participation.site) ->
+               (at r.location, r.verdict = Participation.Uniform))
+             new_sites
+         in
+         let operation (l : string) : string =
+           List.find_map
+             (fun (r : Participation.site) ->
+               if at r.location = l then Some r.operation else None)
+             new_sites
+           |> Option.value ~default:"?"
+         in
+         (* The escape that makes a site not uniform, when that is the
+            cause. *)
+         let escape (l : string) : string =
+           List.find_map
+             (fun (r : Participation.site) ->
+               if at r.location = l then r.escape else None)
+             new_sites
+           |> Option.fold ~none:"" ~some:(fun e ->
+                  "(" ^ Sync.escape_to_string e ^ ")")
+         in
+         List.map fst old_sites @ List.map fst new_at
+         |> List.sort_uniq String.compare
+         |> List.iter (fun l ->
+                let pick sites =
+                  worst (List.filter_map (fun (l', v) -> if l' = l then Some v else None) sites)
+                in
+                let o, n = (pick old_sites, pick new_at) in
+                if o <> n then
+                  shadow
+                    (Printf.sprintf "participation site=%s op=%s collector=%s protocol=%s%s"
+                       l (operation l) o n
+                       (if n = "not_uniform" then escape l else "")))
+     | _ -> ());
+    (if
+       (not vulkan) && (not conditional_barrier)
+       && (not (Subgroup_solver.is_repeated_site_boundary primary_memory))
+       && Subgroup_solver.memory_verdict primary_memory <> Subgroup_solver.Memory_drf
+     then
+       let protocol =
+         loop_protocol_memory_outcome ~vulkan ~config routed.loop_protocol
+       in
+       let v outcome =
+         Subgroup_solver.memory_verdict_to_string
+           (Subgroup_solver.memory_verdict outcome)
+       in
+       if v protocol <> v primary_memory then
+         shadow
+           (Printf.sprintf "memory collector=%s protocol=%s" (v primary_memory)
+              (v protocol)));
     App_analysis.{ kernel; memory; uniformity; vacuous }
   in
   kernels

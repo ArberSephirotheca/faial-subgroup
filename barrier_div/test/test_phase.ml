@@ -19,6 +19,7 @@ let mk_sync ?(array = "__syncthreads") ?(addend : nexp option = None)
     id;
     participants;
     loc = Some Location.empty;
+    site = None;
   }
 
 let thread (path_cond : bexp) : Thread.t =

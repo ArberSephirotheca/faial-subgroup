@@ -9,6 +9,7 @@
    test_atomic_seed_read
    test_idiom_rewrite
    test_type_tree
+   test_escape_marks
  )
  (libraries stage0 protocols inference alcotest)
 )

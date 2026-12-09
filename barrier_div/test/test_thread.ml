@@ -15,7 +15,7 @@ let access : Code.t =
    sentinel or named-barrier variables. *)
 let sync_at (label : string) : Sync.t =
   { Sync.mode = Sync.Mode.ArriveAndWait; id = Var (v label);
-    participants = None; loc = Some Location.empty }
+    participants = None; loc = Some Location.empty; site = None }
 
 let mk_sync (label : string) : Code.t = Code.Sync (sync_at label)
 

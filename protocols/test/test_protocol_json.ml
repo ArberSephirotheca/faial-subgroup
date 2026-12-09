@@ -1159,7 +1159,7 @@ let test_sync_fields () : unit =
   List.iter
     (fun (mode : Sync.Mode.t) ->
       let s : Sync.t =
-        { mode; id = Num 1; participants = Some (Var m); loc = None }
+        { mode; id = Num 1; participants = Some (Var m); loc = None; site = None }
       in
       check_node (sync_mode_string mode)
         ( "sync",
@@ -1179,7 +1179,7 @@ let test_sync_fields () : unit =
     Protocol_json.sync s |> J.member "syncthreads" |> J.to_bool
   in
   let bar0 : Sync.t =
-    { mode = ArriveAndWait; id = Num 0; participants = None; loc = None }
+    { mode = ArriveAndWait; id = Num 0; participants = None; loc = None; site = None }
   in
   Alcotest.(check bool) "bar.sync 0" true (syncthreads bar0);
   Alcotest.(check bool)
