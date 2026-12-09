@@ -21,9 +21,9 @@ compares two threads of different blocks instead, over global memory only,
 and `--all-levels` does both. A DRF result says nothing about the pairs that
 its mode did not compare: by default, a race between blocks is not checked.
 
-With `--subgroup-size N`, CUDA kernels that contain supported warp or
-matrix operations, and GLSL entry points that reach a subgroup barrier or
-a subgroup collective (directly or through a helper), take the subgroup
+With `--subgroup-size N`, CUDA kernels that reach a warp or matrix
+operation, and GLSL entry points that reach a subgroup barrier or a
+subgroup collective (each directly or through a helper), take the subgroup
 route, and the report has three verdicts:
 
 - `mem_drf`: no candidate pair of conflicting ordinary memory effects is
@@ -32,11 +32,13 @@ route, and the report has three verdicts:
   threads of the same configured warp.
 - `subgroup_uniformity`: every warp and matrix operation site is reached
   by the full warp. A CUDA site that part of a warp reaches is
-  `undefined_behavior`; a GLSL site is `partial_participation` (see
-  "Subgroups in GLSL" below).
+  `undefined_behavior`, and a CUDA kernel whose sites the check cannot
+  decide is `unsupported` (see "Subgroups in CUDA" below); a GLSL site is
+  `partial_participation` (see "Subgroups in GLSL" below).
 - `drf_full`: passes only when both `mem_drf` and `subgroup_uniformity`
   pass. With a memory pass and a GLSL site that part of a subgroup reaches,
-  it is `partial_participation`, which is not a pass (exit code 1).
+  it is `partial_participation`, which is not a pass (exit code 1); with
+  `unsupported` it is `not_drf`.
 
 A GLSL kernel without subgroup barriers or collectives keeps the ordinary
 route under `--subgroup-size`; WGSL has no subgroup route.
@@ -115,14 +117,31 @@ turn a racy kernel into a pass.
   `gl_SubgroupID` as without `--subgroup-size`; otherwise a memory pass
   needs both the phase obligations and that protocol check to pass. Two
   atomics do not race.
-- **Subgroups in CUDA.** On the subgroup route a memory pass needs two
-  checks to agree: the phase obligations that `inference/lib/subgroup_source.ml`
-  collects around the warp sites, and the Faial protocol of the kernel, the
-  one the ordinary route checks. The protocol checks the pairs of threads in
-  one warp with each full-mask `__syncwarp` as a barrier, and the other
-  pairs without it. A mask is full when the call has none, when it is a
-  literal with the low 32 bits set, or when it is a `const` variable that
-  such a literal initializes.
+- **Subgroups in CUDA.** On the subgroup route the Faial protocol of the
+  kernel, the one the ordinary route checks, decides both verdicts. For
+  memory, it checks the pairs of threads in one warp with each full-mask
+  `__syncwarp` as a barrier, and the other pairs without it. For
+  participation, each warp or matrix operation is a site in the protocol
+  (`drf/lib/participation.ml`): a site passes when two threads of one warp,
+  in the same iteration of every loop around the site, cannot differ on
+  reaching it. A value loaded from memory is the protocol's: two threads
+  that load one cell at one point of the code get one value, which holds
+  when no thread stores to the cell between the two loads without a barrier
+  (a race that the memory verdict reports), so a participation pass next to
+  a memory alarm is conditional. The rule is that of the complete warp. A
+  thread that left a loop with `break`, an iteration with `continue`, or a
+  function with `return` is absent from the operations that it jumped over,
+  and a thread that returned from the kernel is absent from every later one.
+  The check has no answer in two cases, and gives the site `unsupported`,
+  which is not a pass: the protocol has no `goto`, so every site of a kernel
+  that has one, also in a function that it calls; and a mask that is not
+  full names a part of the warp, so the site of that operation. The memory
+  verdict does not depend on them (only a full-mask `__syncwarp` is a
+  barrier). A mask is full when the call has none, when it is a constant
+  expression with the low 32 bits set (`0xffffffff`, `~0`, `-1`,
+  `(1ull << 32) - 1`), also through a conversion to an integer type of 32
+  bits or more, or when it is a `const` variable that such an expression
+  initializes.
 - **The workgroup size.** A fixed GLSL `local_size` or WGSL
   `@workgroup_size` is the launch's block size unless `--block-dim` is given.
   A GLSL size given by specialization constants is chosen at pipeline
@@ -152,10 +171,10 @@ turn a racy kernel into a pass.
   such as `1.0f` carries no value, so two such stores conflict.
 - **User-supplied facts.** `--block-dim`, `--grid-dim`, `--assume`,
   `--assume-launch`, and `--launch-contract` rows constrain the ordinary
-  analysis. The subgroup analysis takes `--block-dim`, `--assume`,
-  `--assume-launch`, and a row's block dimensions only; `--grid-dim` and a
-  row's other facts reach it only through the loop fallback.
-  `--check-pre-sat` detects inconsistent facts, not wrong ones.
+  analysis, and the CUDA subgroup analysis in the same way, as both run on
+  the protocol. The GLSL subgroup analysis takes `--block-dim`, `--assume`,
+  and `--assume-launch` only; `--grid-dim` reaches it only through the loop
+  fallback. `--check-pre-sat` detects inconsistent facts, not wrong ones.
 - **The subgroup mapping.** The subgroup width comes from `--subgroup-size`
   and is never inferred from a source variable. Warps follow CUDA's rule:
   runs of consecutive linear thread ids
@@ -291,6 +310,16 @@ ran for every thread, which is a false alarm for a store in the callee;
 and a call with no value in an arm of `?:` ran for no thread, so its
 accesses were lost. They also read the first operand again after the
 skipped one ran: in `i < 3 && i++ >= 0` the second reading saw the new `i`.
+On the CUDA subgroup route, builds before PR #52 took the participation
+verdict from the source collector, and each of these let a kernel pass
+whose warp operation only part of a warp reaches. It counted a thread that
+returned in a loop or in a helper as present at the later operations. For
+an operation inside a `void` helper it dropped the condition around the
+call (`if (warp < 4) helper(...);`). It counted an operation in an operand
+that `&&`, `||` or `?:` can skip as reached by every lane. It did not know
+the votes (`__ballot_sync`, `__any_sync`, `__all_sync`, `__match_any_sync`,
+`__match_all_sync`), so a kernel with only those took the ordinary route
+and had no participation verdict.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
@@ -339,20 +368,24 @@ skipped one ran: in `i < 3 && i++ >= 0` the second reading saw the new `i`.
   unsigned and only divided or shifted right, are exact where the guard
   holds when the loop uses them only under it. Both can raise false
   alarms.
-- The protocol that every subgroup-route pass needs orders a `__syncwarp`
-  only when the call has no mask, a literal mask (a macro expands to one),
-  or a `const` variable that a full-mask literal initializes. With a full
-  mask in another form, a kernel that relies on that `__syncwarp` raises a
-  false alarm. The protocol gives a warp operation's result an unknown
-  value, so a kernel whose safety depends on such a value raises one too.
+- CUDA subgroup route: a full mask in a form that the analysis does not
+  read as one (a value that a function returns, a variable that is not
+  `const`) gets `unsupported`, as a mask that names part of the warp does
+  (`__activemask()`, a mask for each lane), and a `__syncwarp` with one
+  orders nothing. A `goto` gives `unsupported` for every warp operation of
+  its kernel. The protocol gives a warp operation's result an unknown
+  value in each thread, so a kernel whose safety depends on such a value
+  raises a false alarm, and so does a warp operation under a condition on
+  a ballot or a vote.
 
 - WMMA load/store footprints are recorded, but the memory check covers only
   ordinary source effects. Matrix-tile memory is not verified.
 - The participation check covers full-warp use only. Unresolved control
-  and call shapes are not assumed uniform. Masked shuffles and `__syncwarp`
-  need a statically full mask.
+  and call shapes are not assumed uniform. A masked operation needs a
+  statically full mask for a pass.
 - The pointer model resolves aliases with a known base and offset. It is not
   a general byte-layout or union model, and `__restrict__` adds no no-alias
-  fact. Unresolved aliases that subgroup extraction needs are errors.
-- Binder-scoped assumptions, `--stop-at` stages, and the Python/Z3 export
-  are rejected for subgroup kernels with an explicit error.
+  fact. Unresolved aliases that GLSL subgroup extraction needs are errors.
+- `--stop-at` stages and the Python/Z3 export are rejected for subgroup
+  kernels with an explicit error, as are binder-scoped assumptions for GLSL
+  subgroup kernels.

@@ -151,6 +151,14 @@ results are not accepted as DRF.
 
 ## Subgroup And Matrix Extension
 
+The CLI no longer uses this extension for CUDA. A CUDA kernel that reaches a
+warp or matrix operation is checked on its Faial protocol: the race check
+with each full-mask `__syncwarp` as a barrier for the pairs of one warp, and
+the participation check of `drf/lib/participation.ml` at each operation
+(`documentation/trust-base.md`, "Subgroups in CUDA"). The model below is the
+one of the GLSL subgroup route (`inference/lib/w_subgroup_source.ml`); the
+CUDA source dispatch that it names stays in the library with its tests.
+
 The local extension adds source-level subgroup and matrix sites before the DRF
 solver sees proof obligations. The source dispatch lives in
 `inference/lib/subgroup_source.ml`. The subgroup/matrix IR lives in

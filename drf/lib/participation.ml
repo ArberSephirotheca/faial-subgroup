@@ -107,7 +107,9 @@ let rec collect (path : step list) (scope : leave list) (code : Code.t) :
       in
       let sites, after = collect path (earlier @ scope) body in
       let stays (l : leave) : bool =
-        match l.kind with Return | Leave _ -> true | Break | Continue -> false
+        match l.kind with
+        | Return | Leave _ | Goto -> true
+        | Break | Continue -> false
       in
       ( sites,
         List.filter
@@ -205,10 +207,20 @@ let check ?timeout ?logic ?block_dim ~(warp_size : int) (kernel : Kernel.t) :
           Hashtbl.add known path u;
           u
   in
+  (* The protocol does not have the jump of a [goto]: the code that a
+     thread runs after one is not known, before the [goto] (a jump back)
+     or after it. No site of such a kernel is uniform. *)
+  let has_goto =
+    Code.exists
+      (function
+        | Code.Sync s -> Sync.escape_opt s = Some Sync.Goto | _ -> false)
+      kernel.code
+  in
   collect [] [] kernel.code |> fst
   |> List.map (fun (f : found) ->
          let escape =
-           if uniform f.path then
+           if has_goto then Some Sync.Goto
+           else if uniform f.path then
              List.find_opt (fun (l : leave) -> not (uniform l.way)) f.leaves
              |> Option.map (fun (l : leave) -> l.kind)
            else None
@@ -219,7 +231,7 @@ let check ?timeout ?logic ?block_dim ~(warp_size : int) (kernel : Kernel.t) :
            location = f.sync.loc;
            depth = depth f.path;
            verdict =
-             (if uniform f.path && Option.is_none escape then Uniform
+             (if Option.is_none escape && uniform f.path then Uniform
               else Not_uniform);
            escape;
          })

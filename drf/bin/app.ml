@@ -10,26 +10,45 @@ module Subgroup_uniformity_solver = Drf.Subgroup_uniformity_solver
 module Subgroup_obligation = Drf.Memory_event.Subgroup_obligation
 module StringMap = Common.StringMap
 
+(* A GLSL entry point that reaches a subgroup operation: the source
+   collector's reading of it, and its protocol. *)
 type subgroup_kernel = {
   subgroup : Subgroup_source.subgroup_kernel;
   loop_protocol : Protocols.Kernel.t;
-  (* The protocol that also keeps the warp sites, for the participation
-     check on the protocol ([Participation]), which runs in shadow for now:
-     the source collector still decides. Absent on the GLSL route. *)
-  site_protocol : Protocols.Kernel.t option;
+}
+
+(* A CUDA kernel that reaches a warp operation ([__syncwarp], a shuffle, a
+   vote, a WMMA operation). The protocol decides it. [memory_protocol]
+   keeps each full-mask [__syncwarp] as a warp barrier, for the memory
+   check. [site_protocol] also keeps a statement at each warp operation and
+   at each exit ([return], [break], [continue], [goto]), for the
+   participation check ([Participation]). The two are lowered apart, so
+   that the sites cannot change the protocol of the memory check. *)
+type warp_kernel = {
+  target_config : SM.Target_config.t;
+  memory_protocol : Protocols.Kernel.t;
+  site_protocol : Protocols.Kernel.t;
 }
 
 type kernel =
   | Ordinary_kernel of Protocols.Kernel.t
   | Subgroup_kernel of subgroup_kernel
+  | Warp_kernel of warp_kernel
 
 let kernel_name : kernel -> string = function
   | Ordinary_kernel kernel -> Protocols.Kernel.name kernel
   | Subgroup_kernel kernel -> kernel.subgroup.matrix_kernel.name
+  | Warp_kernel kernel -> Protocols.Kernel.name kernel.memory_protocol
 
 let kernel_protocol : kernel -> Protocols.Kernel.t = function
   | Ordinary_kernel kernel -> kernel
   | Subgroup_kernel kernel -> kernel.loop_protocol
+  | Warp_kernel kernel -> kernel.memory_protocol
+
+(* Whether the subgroup analysis decides the kernel. *)
+let is_subgroup_route : kernel -> bool = function
+  | Ordinary_kernel _ -> false
+  | Subgroup_kernel _ | Warp_kernel _ -> true
 
 let kernel_signature kernel =
   Protocols.Kernel.signature_string (kernel_protocol kernel)
@@ -44,12 +63,14 @@ let with_kernel_name (name : string) : kernel -> kernel = function
       in
       let subgroup = { kernel.subgroup with matrix_kernel } in
       let loop_protocol = { kernel.loop_protocol with name } in
-      let site_protocol =
-        Option.map
-          (fun (k : Protocols.Kernel.t) -> { k with name })
-          kernel.site_protocol
-      in
-      Subgroup_kernel { subgroup; loop_protocol; site_protocol }
+      Subgroup_kernel { subgroup; loop_protocol }
+  | Warp_kernel kernel ->
+      Warp_kernel
+        {
+          kernel with
+          memory_protocol = { kernel.memory_protocol with name };
+          site_protocol = { kernel.site_protocol with name };
+        }
 
 (* The pipeline stages [--stop-at] can target. Mirrors the order in
    [translate]: each stage prints what's left after its own
@@ -418,43 +439,6 @@ let subgroup_target_config ~(block_dim : Dim3.t option) (subgroup_size : int)
       Logger.Colors.error (fun () -> SM.Target_config.error_to_string error);
       exit 2
 
-let kernel_of_routed ~rejected
-    ~(ordinary_kernels : Protocols.Kernel.t StringMap.t)
-    ~(loop_kernels : Protocols.Kernel.t StringMap.t)
-    ~(site_kernels : Protocols.Kernel.t StringMap.t)
-    (kernel : Subgroup_source.routed_kernel) : kernel option =
-  let rejected_name name =
-    List.exists (fun (r : Imp.Rejected_kernel.t) -> r.kernel = name) rejected
-  in
-  match kernel with
-  | Subgroup_source.Ordinary_source source -> (
-      match
-        StringMap.find_opt (D_lang.Kernel.label source) ordinary_kernels
-      with
-      | Some kernel -> Some (Ordinary_kernel kernel)
-      | None when rejected_name (D_lang.Kernel.label source) -> None
-      | None ->
-          Logger.Colors.error (fun () ->
-              Printf.sprintf
-                "ordinary route '%s' is missing from the original Faial \
-                 pipeline output"
-                (D_lang.Kernel.label source));
-          exit 2)
-  | Subgroup_source.Subgroup_matrix subgroup -> (
-      match StringMap.find_opt subgroup.matrix_kernel.name loop_kernels with
-      | Some loop_protocol ->
-          let site_protocol =
-            StringMap.find_opt subgroup.matrix_kernel.name site_kernels
-          in
-          Some (Subgroup_kernel { subgroup; loop_protocol; site_protocol })
-      | None when rejected_name subgroup.matrix_kernel.name -> None
-      | None ->
-          Logger.Colors.error (fun () ->
-              Printf.sprintf
-                "subgroup route '%s' is missing its loop-aware Faial protocol"
-                subgroup.matrix_kernel.name);
-          exit 2)
-
 (* A GLSL shader with --subgroup-size: an entry point that reaches a
    subgroup barrier or collective takes the subgroup route on the Vulkan
    target, whose subgroups are the invocations with one gl_SubgroupID and
@@ -518,8 +502,7 @@ let parse_glsl_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
             | W_subgroup_source.Subgroup subgroup ->
                 protocol subgroup.matrix_kernel.name
                 |> Option.map (fun loop_protocol ->
-                    Subgroup_kernel
-                      { subgroup; loop_protocol; site_protocol = None }));
+                    Subgroup_kernel { subgroup; loop_protocol }));
       }
 
 let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
@@ -536,7 +519,7 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
       ~subgroup_size
   else
   let includes = Cu_to_json.default_include_dirs () @ includes in
-  let options, program, launch_wrappers =
+  let options, program, _ =
     parse_cuda_program
       ~abort_on_parsing_failure:(not ignore_parsing_errors)
       ~block_dim ~grid_dim ~includes ~macros ~cu_to_json ~ignore_asserts
@@ -545,65 +528,54 @@ let parse_with_subgroup_config ~filename ~block_dim ~grid_dim ~includes
   let target_config =
     subgroup_target_config ~block_dim:(analysis_block_dim options) subgroup_size
   in
-  match
-    Subgroup_source.route_program ~target_config ?only_kernel ~launch_wrappers
+  (* A kernel takes the subgroup route when its protocol reaches a warp
+     operation. The site protocol has a statement at each one, also for
+     the operations of the functions that the kernel calls. *)
+  let lower ?(warp_barriers = false) ?(warp_sites = false) () =
+    Protocol_parser.Silent.d_program_to_proto ~opaque_calls ~infer_cond_bound
+      ?only_kernel ~ignore_asserts ~rules ~warp_barriers ~warp_sites options
       program
-  with
-  | Error error ->
-      Logger.Colors.error (fun () -> Subgroup_source.error_to_string error);
-      exit 2
-  | Ok routed ->
-      let ordinary =
-        Protocol_parser.Silent.d_program_to_proto ~opaque_calls ~infer_cond_bound
-          ?only_kernel ~ignore_asserts ~rules options program
-      in
-      let by_name kernels =
-        kernels
-        |> Protocols.Kernel.uniquify_names
-        |> List.map (fun k -> (Protocols.Kernel.name k, k))
-        |> StringMap.of_list
-      in
-      let ordinary_kernels = by_name ordinary.kernels in
-      (* A subgroup kernel's loop protocol keeps its full-mask [__syncwarp]
-         calls as warp barriers; see [loop_protocol_memory_outcome]. *)
-      let loop_kernels =
-        if
-          List.exists
-            (function Subgroup_source.Subgroup_matrix _ -> true | _ -> false)
-            routed
-        then
-          (Protocol_parser.Silent.d_program_to_proto ~opaque_calls
-             ~infer_cond_bound ?only_kernel ~ignore_asserts ~rules
-             ~warp_barriers:true options program)
-            .kernels
-          |> by_name
-        else ordinary_kernels
-      in
-      (* The same protocol with a statement at each warp site. It is lowered
-         apart, so that the sites cannot change the protocol of the memory
-         check. *)
-      let site_kernels =
-        if
-          List.exists
-            (function Subgroup_source.Subgroup_matrix _ -> true | _ -> false)
-            routed
-        then
-          (Protocol_parser.Silent.d_program_to_proto ~opaque_calls
-             ~infer_cond_bound ?only_kernel ~ignore_asserts ~rules
-             ~warp_sites:true options program)
-            .kernels
-          |> by_name
-        else StringMap.empty
-      in
-      {
-        options;
-        rejected = ordinary.rejected;
-        kernels =
-          routed
-          |> List.filter_map
-               (kernel_of_routed ~rejected:ordinary.rejected ~ordinary_kernels
-                  ~loop_kernels ~site_kernels);
-      }
+  in
+  let by_name kernels =
+    kernels
+    |> Protocols.Kernel.uniquify_names
+    |> List.map (fun k -> (Protocols.Kernel.name k, k))
+    |> StringMap.of_list
+  in
+  let ordinary = lower () in
+  let site_kernels = (lower ~warp_sites:true ()).kernels |> by_name in
+  let has_site (k : Protocols.Kernel.t) : bool =
+    Code.exists
+      (function
+        | Code.Sync s -> Option.is_some (Sync.site_opt s) | _ -> false)
+      k.code
+  in
+  let memory_kernels =
+    if StringMap.exists (fun _ k -> has_site k) site_kernels then
+      (lower ~warp_barriers:true ()).kernels |> by_name
+    else StringMap.empty
+  in
+  let missing (what : string) (name : string) =
+    Logger.Colors.error (fun () ->
+        Printf.sprintf "subgroup route '%s' is missing its %s" name what);
+    exit 2
+  in
+  {
+    options;
+    rejected = ordinary.rejected;
+    kernels =
+      ordinary.kernels |> Protocols.Kernel.uniquify_names
+      |> List.map (fun (kernel : Protocols.Kernel.t) ->
+             let name = Protocols.Kernel.name kernel in
+             match StringMap.find_opt name site_kernels with
+             | None -> missing "protocol with the warp sites" name
+             | Some site_protocol when has_site site_protocol -> (
+                 match StringMap.find_opt name memory_kernels with
+                 | None -> missing "protocol with the warp barriers" name
+                 | Some memory_protocol ->
+                     Warp_kernel { target_config; memory_protocol; site_protocol })
+             | Some _ -> Ordinary_kernel kernel);
+  }
 
 let parse_without_subgroup_config ~filename ~block_dim ~grid_dim ~includes
     ~opaque_calls ~infer_cond_bound ~extra_files ~ignore_parsing_errors ~macros
@@ -677,21 +649,13 @@ let parse ~extra_files ~filename ~timeout ~show_proofs ~show_proto ~show_wf
     | Some contract ->
         let selected =
           parsed.kernels
-          |> List.filter (function
-            | Ordinary_kernel kernel ->
-                String.equal
-                  (Protocols.Kernel.name kernel)
-                  contract.parsed_kernel
-            | Subgroup_kernel kernel ->
-                String.equal kernel.subgroup.matrix_kernel.name
-                  contract.parsed_kernel)
+          |> List.filter (fun kernel ->
+            String.equal (kernel_name kernel) contract.parsed_kernel)
         in
         if List.length selected = 0 then
           let actual =
             parsed.kernels
-            |> List.map (function
-              | Ordinary_kernel kernel -> Protocols.Kernel.name kernel
-              | Subgroup_kernel kernel -> kernel.subgroup.matrix_kernel.name)
+            |> List.map kernel_name
             |> String.concat ", "
           in
           launch_contract_error
@@ -708,14 +672,28 @@ let parse ~extra_files ~filename ~timeout ~show_proofs ~show_proto ~show_wf
             | Ordinary_kernel kernel ->
                 Ordinary_kernel
                   (require_ok (Launch_contract.apply_to_kernel contract kernel))
-            | Subgroup_kernel kernel
+            | Subgroup_kernel _ as kernel
               when Launch_contract.allows_subgroup_route contract ~subgroup_size
               ->
-                Subgroup_kernel kernel
-            | Subgroup_kernel kernel ->
+                kernel
+            | Warp_kernel kernel
+              when Launch_contract.allows_subgroup_route contract ~subgroup_size
+              ->
+                (* The contract goes on the protocols, as on the ordinary
+                   route. *)
+                let apply k =
+                  require_ok (Launch_contract.apply_to_kernel contract k)
+                in
+                Warp_kernel
+                  {
+                    kernel with
+                    memory_protocol = apply kernel.memory_protocol;
+                    site_protocol = apply kernel.site_protocol;
+                  }
+            | (Subgroup_kernel _ | Warp_kernel _) as kernel ->
                 launch_contract_error
                   (Launch_contract.Subgroup_kernel_unsupported
-                     kernel.subgroup.matrix_kernel.name))
+                     (kernel_name kernel)))
   in
   let kernels =
     Common.uniquify ~name:kernel_name
@@ -943,9 +921,7 @@ let only_kernel (a : t) (ks : kernel list) : kernel list =
 let export_protocol (a : t) : Yojson.Basic.t =
   a.kernels |> only_kernel a
   |> List.concat_map (fun (k : kernel) ->
-      let subgroup =
-        match k with Subgroup_kernel _ -> true | Ordinary_kernel _ -> false
-      in
+      let subgroup = is_subgroup_route k in
       let protocol = kernel_protocol k in
       let protocol =
         { protocol with code = Code.erase_syncwarp protocol.code }
@@ -1006,9 +982,7 @@ let run (a : t) : App_analysis.t list =
   let kernels = a.kernels |> only_kernel a in
   if
     Option.is_some a.stop_at
-    && List.exists
-         (function Subgroup_kernel _ -> true | Ordinary_kernel _ -> false)
-         kernels
+    && List.exists is_subgroup_route kernels
   then
     raise
       (Assumption_error
@@ -1020,7 +994,7 @@ let run (a : t) : App_analysis.t list =
         (fun kernel ->
           ignore (prepare_pre arch a (kernel_protocol kernel));
           match kernel with
-          | Ordinary_kernel _ -> ()
+          | Ordinary_kernel _ | Warp_kernel _ -> ()
           | Subgroup_kernel routed -> ignore (subgroup_assumptions a routed))
         kernels
   | [] -> ());
@@ -1380,113 +1354,106 @@ let run (a : t) : App_analysis.t list =
               ^ Subgroup_uniformity.error_to_string error);
           exit 2
     in
-    (* Shadow run of the checks that will replace the source collector: the
-       participation check on the protocol, and the protocol alone for
-       memory. The verdicts above stand; a line on stderr records each
-       difference. *)
-    let shadow (line : string) : unit =
-      prerr_endline ("shadow: kernel=" ^ kernel.name ^ " " ^ line)
-    in
-    (match (routed.site_protocol, a.subgroup_size) with
-     | Some site_protocol, Some warp_size when not vulkan ->
-         let prepared =
-           site_protocol
-           |> map_stage Architecture.Block { a with only_true_data_races = false }
-           |> fun (k : Protocols.Kernel.t) ->
-           { k with code = Code.vars_distinct k.code (Protocols.Kernel.parameter_set k) }
-         in
-         let at (l : Location.t option) : string =
-           Option.fold ~none:"?" ~some:Location.to_string l
-         in
-         let worst (verdicts : bool list) : string =
-           match verdicts with
-           | [] -> "absent"
-           | l -> if List.for_all Fun.id l then "uniform" else "not_uniform"
-         in
-         let old_sites =
-           Subgroup_uniformity.sites uniformity
-           |> List.map (fun (r : Subgroup_uniformity.site_result) ->
-                  ( at (SM.Site.location_opt r.site),
-                    Subgroup_uniformity.outcome_is_drf r.outcome ))
-         in
-         let new_sites =
-           Participation.check ?timeout:a.timeout ?logic:a.logic
-             ?block_dim:(launch_block_dim Architecture.Block a site_protocol)
-             ~warp_size prepared
-         in
-         let new_at =
-           List.map
-             (fun (r : Participation.site) ->
-               (at r.location, r.verdict = Participation.Uniform))
-             new_sites
-         in
-         let operation (l : string) : string =
-           List.find_map
-             (fun (r : Participation.site) ->
-               if at r.location = l then Some r.operation else None)
-             new_sites
-           |> Option.value ~default:"?"
-         in
-         (* The escape that makes a site not uniform, when that is the
-            cause. *)
-         let escape (l : string) : string =
-           List.find_map
-             (fun (r : Participation.site) ->
-               if at r.location = l then r.escape else None)
-             new_sites
-           |> Option.fold ~none:"" ~some:(fun e ->
-                  "(" ^ Sync.escape_to_string e ^ ")")
-         in
-         List.map fst old_sites @ List.map fst new_at
-         |> List.sort_uniq String.compare
-         |> List.iter (fun l ->
-                let pick sites =
-                  worst (List.filter_map (fun (l', v) -> if l' = l then Some v else None) sites)
-                in
-                let o, n = (pick old_sites, pick new_at) in
-                if o <> n then
-                  shadow
-                    (Printf.sprintf "participation site=%s op=%s collector=%s protocol=%s%s"
-                       l (operation l) o n
-                       (if n = "not_uniform" then escape l else "")))
-     | _ -> ());
-    (if
-       (not vulkan) && (not conditional_barrier)
-       && (not (Subgroup_solver.is_repeated_site_boundary primary_memory))
-       && Subgroup_solver.memory_verdict primary_memory <> Subgroup_solver.Memory_drf
-     then
-       let protocol =
-         loop_protocol_memory_outcome ~vulkan ~config routed.loop_protocol
-       in
-       let v outcome =
-         Subgroup_solver.memory_verdict_to_string
-           (Subgroup_solver.memory_verdict outcome)
-       in
-       if v protocol <> v primary_memory then
-         shadow
-           (Printf.sprintf "memory collector=%s protocol=%s" (v primary_memory)
-              (v protocol)));
     App_analysis.{ kernel; memory; uniformity; vacuous }
+  in
+  (* The precondition of a kernel, when [--check-pre-sat] finds that it
+     cannot hold. *)
+  let vacuous_pre (kernel : Protocols.Kernel.t) : Exp.bexp option =
+    if not a.check_pre_sat then None
+    else
+      match a.archs with
+      | arch :: _ ->
+          let prepared = prepare_pre arch a kernel in
+          if
+            Phase_timer.measure "pre-sat" (fun () ->
+                Gen_z3.is_unsat ~timeout:a.timeout ~logic:a.logic
+                  (Formula.make prepared.pre))
+          then Some prepared.pre
+          else None
+      | [] -> None
+  in
+  (* A CUDA kernel with a warp operation. The protocol decides both parts
+     of its verdict. Memory: the race check on the protocol, where a
+     full-mask [__syncwarp] is a barrier for the pairs of one warp
+     ([loop_protocol_memory_outcome]). Participation: every warp operation
+     must be reached by a complete warp ([Participation]). *)
+  let check_warp_kernel (w : warp_kernel) : App_analysis.subgroup =
+    let name = Protocols.Kernel.name w.memory_protocol in
+    let warp_size =
+      match a.subgroup_size with
+      | Some size -> size
+      | None -> invalid_arg "a warp kernel needs --subgroup-size"
+    in
+    let config =
+      Subgroup_solver.solver_config ?timeout_ms:a.timeout ?logic:a.logic ()
+    in
+    let vacuous = vacuous_pre w.memory_protocol in
+    let memory = loop_protocol_memory_outcome ~config w.memory_protocol in
+    let sites =
+      w.site_protocol
+      |> map_stage Architecture.Block { a with only_true_data_races = false }
+      |> (fun (k : Protocols.Kernel.t) ->
+           {
+             k with
+             code = Code.vars_distinct k.code (Protocols.Kernel.parameter_set k);
+           })
+      |> Participation.check ?timeout:a.timeout ?logic:a.logic
+           ?block_dim:(launch_block_dim Architecture.Block a w.site_protocol)
+           ~warp_size
+    in
+    let site_result (id : int) (s : Participation.site) :
+        Subgroup_uniformity.site_result =
+      let outcome, proof_method =
+        match (s.verdict, s.escape) with
+        (* The rule is for an operation of the complete warp. A mask that
+           is not a full mask in the source names a part of the warp, which
+           the check does not model. *)
+        | _, _ when not s.full_mask ->
+            ( Subgroup_uniformity.Site_unsupported
+                Subgroup_uniformity.Unmodeled_mask,
+              None )
+        | _, Some Sync.Goto ->
+            ( Subgroup_uniformity.Site_unsupported
+                Subgroup_uniformity.Unmodeled_goto,
+              None )
+        | Participation.Uniform, _ ->
+            (Subgroup_uniformity.Site_drf, Some Subgroup_uniformity.Semantic)
+        | Participation.Not_uniform, None ->
+            ( Subgroup_uniformity.Site_undefined_behavior
+                Subgroup_uniformity.Non_uniform_control,
+              None )
+        | Participation.Not_uniform, Some escape ->
+            ( Subgroup_uniformity.Site_undefined_behavior
+                (Subgroup_uniformity.Non_uniform_exit
+                   (Sync.escape_to_string escape)),
+              None )
+      in
+      {
+        site = SM.Site.make ?location:s.location ~label:s.operation id;
+        operation =
+          (if s.operation = "__syncwarp" then
+             Subgroup_uniformity.Op_subgroup_barrier
+           else Subgroup_uniformity.Op_warp_collective);
+        control_depth = s.depth;
+        outcome;
+        proof_method;
+      }
+    in
+    App_analysis.
+      {
+        kernel = SM.Kernel.make ~target_config:w.target_config ~name [];
+        memory;
+        uniformity = { name; sites = List.mapi site_result sites };
+        vacuous;
+      }
   in
   kernels
   |> List.map (function
     | Subgroup_kernel kernel ->
         App_analysis.Subgroup (check_subgroup_kernel kernel)
+    | Warp_kernel kernel -> App_analysis.Subgroup (check_warp_kernel kernel)
     | Ordinary_kernel kernel -> (
-        let vacuous : Exp.bexp option =
-          if not a.check_pre_sat then None
-          else
-            match a.archs with
-            | arch :: _ ->
-                let prepared = prepare_pre arch a kernel in
-                if
-                  Phase_timer.measure "pre-sat" (fun () ->
-                      Gen_z3.is_unsat ~timeout:a.timeout ~logic:a.logic
-                        (Formula.make prepared.pre))
-                then Some prepared.pre
-                else None
-            | [] -> None
-        in
+        let vacuous = vacuous_pre kernel in
         match vacuous with
         | Some _ -> App_analysis.Ordinary { kernel; report = []; vacuous }
         | None -> (

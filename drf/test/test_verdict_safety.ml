@@ -390,7 +390,8 @@ let test_memory_verdict_decision_table () : unit =
 let uniformity_verdict_decision : Uniformity.verdict -> decision = function
   | Uniformity.Subgroup_uniformity_drf -> Proof
   | Uniformity.Subgroup_uniformity_undefined_behavior
-  | Uniformity.Subgroup_uniformity_partial_participation ->
+  | Uniformity.Subgroup_uniformity_partial_participation
+  | Uniformity.Subgroup_uniformity_unsupported ->
       Not_proof
 
 let all_uniformity_verdicts : Uniformity.verdict list =
@@ -398,7 +399,54 @@ let all_uniformity_verdicts : Uniformity.verdict list =
     Uniformity.Subgroup_uniformity_drf;
     Uniformity.Subgroup_uniformity_undefined_behavior;
     Uniformity.Subgroup_uniformity_partial_participation;
+    Uniformity.Subgroup_uniformity_unsupported;
   ]
+
+(* A site that the participation check has no answer for (a mask that is
+   not full, a kernel with a goto) is not a pass, and it stays in the
+   report. A finding at another site of the kernel comes first. *)
+let test_unsupported_site_is_not_a_pass () : unit =
+  let module SM = Inference.Subgroup_matrix in
+  let site (id : int) (outcome : Uniformity.outcome) : Uniformity.site_result =
+    {
+      site = SM.Site.make ~label:"__shfl_sync" id;
+      operation = Uniformity.Op_warp_collective;
+      control_depth = 0;
+      outcome;
+      proof_method = None;
+    }
+  in
+  let result (outcomes : Uniformity.outcome list) : Uniformity.function_result =
+    { name = "k"; sites = List.mapi site outcomes }
+  in
+  let verdict (outcomes : Uniformity.outcome list) : string =
+    Uniformity.function_verdict (result outcomes) |> Uniformity.verdict_to_string
+  in
+  let mask = Uniformity.Site_unsupported Uniformity.Unmodeled_mask in
+  let goto = Uniformity.Site_unsupported Uniformity.Unmodeled_goto in
+  Alcotest.(check string)
+    "a mask that is not full" "unsupported"
+    (verdict [ Uniformity.Site_drf; mask ]);
+  Alcotest.(check string) "a goto" "unsupported" (verdict [ goto; goto ]);
+  Alcotest.(check string)
+    "a finding at another site comes first" "undefined_behavior"
+    (verdict
+       [ mask; Uniformity.Site_undefined_behavior Uniformity.Non_uniform_control ]);
+  Alcotest.(check bool) "the site is not a pass" false (Uniformity.outcome_is_drf mask);
+  Alcotest.check full_verdict "drf_full with a memory pass" Uniformity.Not_drf
+    (Uniformity.compose Uniformity.Memory_drf
+       (Uniformity.function_verdict (result [ Uniformity.Site_drf; mask ])));
+  let lines =
+    Uniformity.summary_lines ~memory:Uniformity.Memory_drf
+      (result [ Uniformity.Site_drf; mask; goto ])
+  in
+  let shows (substring : string) : bool = List.exists (contains ~substring) lines in
+  Alcotest.(check bool) "the verdict is in the report" true
+    (shows "subgroup_uniformity: unsupported");
+  Alcotest.(check bool) "the mask is in the report" true
+    (shows "outcome=unsupported(reason=mask_not_full)");
+  Alcotest.(check bool) "the goto is in the report" true
+    (shows "outcome=unsupported(reason=goto_not_modeled)")
 
 let all_memory_components : Uniformity.memory_component list =
   [ Uniformity.Memory_drf; Uniformity.Memory_not_drf ]
@@ -816,6 +864,9 @@ let tests : unit Alcotest.test_case list =
     ( "subgroup compose needs both components",
       `Quick,
       test_compose_needs_both_components );
+    ( "subgroup site without an answer is not a pass",
+      `Quick,
+      test_unsupported_site_is_not_a_pass );
     ( "subgroup unsupported boundary blocks drf_full",
       `Quick,
       test_unsupported_boundary_blocks_drf_full );
