@@ -283,6 +283,14 @@ a pointer or a reference. A pass now needs the protocol to agree, as on the
 GLSL route. On every route, builds from PR #41 to PR #47 read
 `(unsigned)((int)(threadIdx.x - 1)) + blockDim.x` without its wrap, at
 `2^32 - 1 + blockDim.x` for thread 0.
+Builds before PR #51 ran, for every thread, each effect other than a
+memory access of an operand that `&&`, `||` or `?:` can skip. After
+`if (threadIdx.x == 1 && i++ == 0) {}` every thread had `i == 1`, so a race
+through `y[i + threadIdx.x]` went unreported; a call in such an operand
+ran for every thread, which is a false alarm for a store in the callee;
+and a call with no value in an arm of `?:` ran for no thread, so its
+accesses were lost. They also read the first operand again after the
+skipped one ran: in `i < 3 && i++ >= 0` the second reading saw the new `i`.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
