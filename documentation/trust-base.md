@@ -115,6 +115,14 @@ turn a racy kernel into a pass.
   `gl_SubgroupID` as without `--subgroup-size`; otherwise a memory pass
   needs both the phase obligations and that protocol check to pass. Two
   atomics do not race.
+- **Subgroups in CUDA.** On the subgroup route a memory pass needs two
+  checks to agree: the phase obligations that `inference/lib/subgroup_source.ml`
+  collects around the warp sites, and the Faial protocol of the kernel, the
+  one the ordinary route checks. The protocol checks the pairs of threads in
+  one warp with each full-mask `__syncwarp` as a barrier, and the other
+  pairs without it. A mask is full when the call has none, when it is a
+  literal with the low 32 bits set, or when it is a `const` variable that
+  such a literal initializes.
 - **The workgroup size.** A fixed GLSL `local_size` or WGSL
   `@workgroup_size` is the launch's block size unless `--block-dim` is given.
   A GLSL size given by specialization constants is chosen at pipeline
@@ -265,6 +273,16 @@ comment (`/** ... */ __device__ void put(int *p, int v);`) as a function
 with an empty body, so a call to a function defined elsewhere did nothing
 and a race through it went unreported; such a call is now rejected as a
 missing function body, as one without the comment was.
+On the CUDA subgroup route, builds before PR #48 took the memory verdict
+from the source collector alone, unless a barrier sat under a condition or
+in a loop. That collector keeps one copy of a loop variable for both
+threads, so after `__syncwarp(); for (i = 0; i < 2; i++) y[threadIdx.x + i]
+= ...;` it compared two threads in the same iteration only; it reads
+unsigned arithmetic as signed; and it does not see a callee's store through
+a pointer or a reference. A pass now needs the protocol to agree, as on the
+GLSL route. On every route, builds from PR #41 to PR #47 read
+`(unsigned)((int)(threadIdx.x - 1)) + blockDim.x` without its wrap, at
+`2^32 - 1 + blockDim.x` for thread 0.
 
 - GLSL: an operation that is neither modeled nor known to be free of memory
   effects is rejected with exit code 2, as is a `break` nested inside a
@@ -313,10 +331,12 @@ missing function body, as one without the comment was.
   unsigned and only divided or shifted right, are exact where the guard
   holds when the loop uses them only under it. Both can raise false
   alarms.
-- A barrier inside a loop sends the memory check to the aligned loop
-  protocol. That protocol orders a `__syncwarp` only when the call has no
-  mask or a literal mask (a macro expands to one). With a named constant
-  mask, a loop that relies on `__syncwarp` can raise a false alarm.
+- The protocol that every subgroup-route pass needs orders a `__syncwarp`
+  only when the call has no mask, a literal mask (a macro expands to one),
+  or a `const` variable that a full-mask literal initializes. With a full
+  mask in another form, a kernel that relies on that `__syncwarp` raises a
+  false alarm. The protocol gives a warp operation's result an unknown
+  value, so a kernel whose safety depends on such a value raises one too.
 
 - WMMA load/store footprints are recorded, but the memory check covers only
   ordinary source effects. Matrix-tile memory is not verified.

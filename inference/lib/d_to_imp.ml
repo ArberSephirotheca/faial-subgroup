@@ -73,52 +73,97 @@ let rec map_offset (f : D_lang.Expr.t -> D_lang.Expr.t) : d_pointer -> d_pointer
           if_false = map_offset f if_false;
         }
 
-(* The loop protocol of a subgroup kernel keeps a full-mask [__syncwarp] as
-   a warp barrier; the ordinary pipeline drops it. [mark_warp_barriers]
-   renames each [__syncwarp()] call, and each call whose mask is a literal
-   with the low 32 bits set, to [marked_syncwarp], which [infer] lowers to
-   [Sync.syncwarp]. Any other mask stays unmarked and orders nothing. *)
+(* The protocol of a subgroup kernel keeps a full-mask [__syncwarp] as a
+   warp barrier; the ordinary pipeline drops it. [mark_warp_barriers]
+   renames to [marked_syncwarp], which [infer] lowers to [Sync.syncwarp],
+   each [__syncwarp()] call and each call whose mask is full: a literal
+   with the low 32 bits set, or a [const] variable that such a literal
+   initializes ([const unsigned mask = 0xffffffff;], in the kernel or at
+   file scope). Any other mask stays unmarked and orders nothing. *)
 let marked_syncwarp = "__faial_syncwarp"
 
 let mark_warp_barriers (program : D_lang.Program.t) : D_lang.Program.t =
-  let rec full_mask : D_lang.Expr.t -> bool = function
+  let rec literal_full : D_lang.Expr.t -> bool = function
     | IntegerLiteral v -> v land 0xffffffff = 0xffffffff
-    | Convert { arg; _ } -> full_mask arg
+    | Convert { arg; _ } -> literal_full arg
     | _ -> false
   in
-  let marked (args : D_lang.Expr.t list) : bool =
-    match args with [] -> true | [ mask ] -> full_mask mask | _ -> false
+  let full_const (d : D_lang.Decl.t) : bool =
+    Ty.is_const d.ty
+    && match d.init with Some (IExpr e) -> literal_full e | _ -> false
   in
-  let rec stmt : D_lang.Stmt.t -> D_lang.Stmt.t = function
-    | SExpr
-        (CallExpr
-           ({ func = Ident ({ name; kind = Function; _ } as callee); args; _ } as
-            call))
-      when Variable.name name = "__syncwarp" && marked args ->
-        SExpr
+  let rec decls : D_lang.Stmt.t -> D_lang.Decl.t list = function
+    | DeclStmt ds -> ds
+    | Seq (p, q) -> decls p @ decls q
+    | IfStmt i -> decls i.then_stmt @ decls i.else_stmt
+    | WhileStmt c | DoStmt c | SwitchStmt c -> decls c.body
+    | ForStmt f ->
+        (match f.init with Some (Decls ds) -> ds | _ -> []) @ decls f.inc @ decls f.body
+    | DefaultStmt p | CaseStmt { body = p; _ } | LambdaDecl { body = p; _ } -> decls p
+    | _ -> []
+  in
+  let global_masks =
+    List.filter_map
+      (function
+        | D_lang.Def.Declaration d when full_const d -> Some d.var
+        | _ -> None)
+      program
+    |> Variable.Set.of_list
+  in
+  (* The names that are a full mask in one kernel: a name that the kernel
+     also declares in another way, or takes as a parameter, is not one. *)
+  let masks_of (k : D_lang.Kernel.t) : Variable.Set.t =
+    let local = decls k.code in
+    let yes, no = List.partition full_const local in
+    let names ds = List.map (fun (d : D_lang.Decl.t) -> d.var) ds |> Variable.Set.of_list in
+    let params =
+      List.map (fun (p : C_lang.Param.t) -> p.ty_var.name) k.params |> Variable.Set.of_list
+    in
+    Variable.Set.diff (Variable.Set.union global_masks (names yes))
+      (Variable.Set.union (names no) params)
+  in
+  let stmt_with (masks : Variable.Set.t) : D_lang.Stmt.t -> D_lang.Stmt.t =
+    let rec full_mask : D_lang.Expr.t -> bool = function
+      | Ident v -> Variable.Set.mem v.name masks
+      | Convert { arg; _ } -> full_mask arg
+      | e -> literal_full e
+    in
+    let marked (args : D_lang.Expr.t list) : bool =
+      match args with [] -> true | [ mask ] -> full_mask mask | _ -> false
+    in
+    let rec stmt : D_lang.Stmt.t -> D_lang.Stmt.t = function
+      | SExpr
           (CallExpr
-             {
-               call with
-               func =
-                 Ident
-                   { callee with name = Variable.set_name marked_syncwarp name };
-               args = [];
-             })
-    | Seq (p, q) -> Seq (stmt p, stmt q)
-    | IfStmt i ->
-        IfStmt { i with then_stmt = stmt i.then_stmt; else_stmt = stmt i.else_stmt }
-    | WhileStmt c -> WhileStmt { c with body = stmt c.body }
-    | DoStmt c -> DoStmt { c with body = stmt c.body }
-    | SwitchStmt c -> SwitchStmt { c with body = stmt c.body }
-    | ForStmt f -> ForStmt { f with inc = stmt f.inc; body = stmt f.body }
-    | DefaultStmt p -> DefaultStmt (stmt p)
-    | CaseStmt c -> CaseStmt { c with body = stmt c.body }
-    | LambdaDecl l -> LambdaDecl { l with body = stmt l.body }
-    | s -> s
+             ({ func = Ident ({ name; kind = Function; _ } as callee); args; _ } as
+              call))
+        when Variable.name name = "__syncwarp" && marked args ->
+          SExpr
+            (CallExpr
+               {
+                 call with
+                 func =
+                   Ident
+                     { callee with name = Variable.set_name marked_syncwarp name };
+                 args = [];
+               })
+      | Seq (p, q) -> Seq (stmt p, stmt q)
+      | IfStmt i ->
+          IfStmt { i with then_stmt = stmt i.then_stmt; else_stmt = stmt i.else_stmt }
+      | WhileStmt c -> WhileStmt { c with body = stmt c.body }
+      | DoStmt c -> DoStmt { c with body = stmt c.body }
+      | SwitchStmt c -> SwitchStmt { c with body = stmt c.body }
+      | ForStmt f -> ForStmt { f with inc = stmt f.inc; body = stmt f.body }
+      | DefaultStmt p -> DefaultStmt (stmt p)
+      | CaseStmt c -> CaseStmt { c with body = stmt c.body }
+      | LambdaDecl l -> LambdaDecl { l with body = stmt l.body }
+      | s -> s
+    in
+    stmt
   in
   List.map
     (function
-      | D_lang.Def.Kernel k -> D_lang.Def.Kernel { k with code = stmt k.code }
+      | D_lang.Def.Kernel k ->
+          D_lang.Def.Kernel { k with code = stmt_with (masks_of k) k.code }
       | d -> d)
     program
 

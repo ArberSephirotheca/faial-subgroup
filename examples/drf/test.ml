@@ -409,6 +409,22 @@ let tests =
     ("unsupported-commented-prototype.cu", [], 1);
     ("drf-commented-kernel-declaration.cu", [ "--subgroup-size=32" ], 0);
     ("unsupported-same-name-subgroup-route.cu", [ "--subgroup-size=32" ], 1);
+    (* On the subgroup route a pass needs the protocol to agree. The source
+       collector alone compared two threads in one loop iteration only,
+       read unsigned arithmetic as signed, and missed a callee's store
+       through a pointer or a reference. A const full mask still makes a
+       [__syncwarp] a barrier in the protocol. *)
+    ("racy-subgroup-loop-after-syncwarp.cu", [ "--subgroup-size=32"; "--block-dim=64" ], 1);
+    ("racy-subgroup-unsigned-difference.cu", [ "--subgroup-size=32"; "--block-dim=64" ], 1);
+    ("racy-subgroup-callee-pointer.cu", [ "--subgroup-size=32"; "--block-dim=64" ], 1);
+    ("racy-subgroup-callee-reference.cu", [ "--subgroup-size=32"; "--block-dim=64" ], 1);
+    ("drf-subgroup-syncwarp-const-mask.cu", [ "--subgroup-size=32"; "--block-dim=64" ], 0);
+    ("drf-subgroup-syncwarp-global-const-mask.cu", [ "--subgroup-size=32"; "--block-dim=64" ], 0);
+    (* [(int)] of an unsigned difference, converted back and added to an
+       unsigned value, wraps as one sum: [l + blockDim.x] with [l == -1]
+       is [blockDim.x - 1]. *)
+    ("racy-unsigned-difference-int-plus-size.cu", [ "--block-dim=64" ], 1);
+    ("drf-unsigned-difference-ring.cu", [ "--block-dim=64" ], 0);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)

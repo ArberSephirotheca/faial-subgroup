@@ -28,9 +28,19 @@ type warp_pairs =
   | Same_subgroup
   | Different_subgroups
 
-type t = { warp_synchronous : bool; warp_pairs : warp_pairs }
+(* [block_dim]: the block size of the launch, when the analysis fixes one.
+   The warp of a thread depends on it, and the kernel has it as numbers by
+   the time the warp rule is added: without it the rule's [blockDim.x] was
+   a free name, so two threads of one warp could count as different warps
+   in a two-dimensional block. *)
+type t = {
+  warp_synchronous : bool;
+  warp_pairs : warp_pairs;
+  block_dim : Dim3.t option;
+}
 
-let default : t = { warp_synchronous = false; warp_pairs = All_pairs }
+let default : t =
+  { warp_synchronous = false; warp_pairs = All_pairs; block_dim = None }
 
 let to_string (m : t) : string =
   let base = if m.warp_synchronous then "warp-synchronous" else "standard" in

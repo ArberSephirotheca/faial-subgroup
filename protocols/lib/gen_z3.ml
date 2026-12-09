@@ -613,12 +613,19 @@ module CodeGen (N : NUMERIC_OPS) = struct
     | BOr -> fun ctx b1 b2 -> Boolean.mk_or ctx [ b1; b2 ]
     | BAnd -> fun ctx b1 b2 -> Boolean.mk_and ctx [ b1; b2 ]
 
-  (* A value that cannot be negative: a thread, block or size name ([$T1]
-     marks a thread's copy), a natural number, and what operators that keep
-     the sign build from them. Converting it to [unsigned] wraps nothing, so
-     a sum of such terms needs no wrap. A conversion alone keeps its wrap
-     even so: the solver then sees at once that the value is not negative,
-     [blockIdx.x * blockDim.x + threadIdx.x] being a product. *)
+  (* [nonneg e]: the value that [n_to_expr] gives [e] cannot be negative.
+     A thread, block or size name ([$T1] marks a thread's copy) and a
+     natural number are not; an unsigned difference and a conversion to
+     [unsigned] wrap, so they are not either; operators that keep the sign
+     pass it on. [false] is always a safe answer: it only adds a wrap.
+
+     [nonneg_exact e]: the value that [additive] gives [e] cannot be
+     negative. [additive] reads a difference exactly and looks through a
+     conversion between [int] and [unsigned], so under it
+     [(int)(threadIdx.x -u 1)] is [-1] for thread 0: a difference is never
+     taken as non-negative here. Reading it as one left
+     [(unsigned)((int)(threadIdx.x -u 1)) + blockDim.x] unwrapped, at
+     [2^32 - 1 + blockDim.x] for thread 0. *)
   let rec nonneg : nexp -> bool = function
     | Num n -> n >= 0
     | Var x -> (
@@ -626,18 +633,28 @@ module CodeGen (N : NUMERIC_OPS) = struct
         | Some i -> Variable.is_runtime (Variable.from_name (String.sub (Variable.name x) 0 i))
         | None -> Variable.is_runtime x)
     | Binary (Minus Unsigned, _, _) -> true
+    | Convert { ty = { kind = Uint; size = Bit32 }; _ } -> true
+    | Convert { ty = { kind = Sint; size = Bit32 }; arg } -> nonneg_exact arg
+    | Convert { arg; _ } -> nonneg arg
     | Binary ((Plus _ | Mult _ | Div _ | Mod _ | LeftShift | RightShift _ | BitOr), a, b) ->
         nonneg a && nonneg b
     | Binary (BitAnd, a, b) -> nonneg a || nonneg b
-    | Convert { arg; _ } -> nonneg arg
     | _ -> false
+
+  and nonneg_exact : nexp -> bool = function
+    | Binary (Plus _, a, b) -> nonneg_exact a && nonneg_exact b
+    | Binary (Minus _, _, _) -> false
+    | Convert { ty = { kind = Sint | Uint; size = Bit32 }; arg } -> nonneg_exact arg
+    | e -> nonneg e
 
   (* A sum that can go below zero where C wraps it: an unsigned
      difference, or a value that can be negative converted to [unsigned],
-     is in it. *)
+     is in it. A sum of terms that cannot be negative needs no wrap, which
+     keeps [blockIdx.x * blockDim.x + threadIdx.x] under a conversion
+     linear for the solver. *)
   let rec has_udiff : nexp -> bool = function
     | Binary (Minus Unsigned, _, _) -> true
-    | Convert { ty = { kind = Uint; size = Bit32 }; arg } -> not (nonneg arg)
+    | Convert { ty = { kind = Uint; size = Bit32 }; arg } -> not (nonneg_exact arg)
     | Binary ((Plus _ | Minus _), a, b) -> has_udiff a || has_udiff b
     | _ -> false
 
