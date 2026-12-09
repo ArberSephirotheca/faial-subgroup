@@ -161,6 +161,20 @@ let test_escapes () : unit =
   check "the condition of the site comes first" [ "not_uniform" ]
     (reasons (seq (if_ even (leave Return)) (if_ even site)))
 
+(* The protocol has no jump. With a [goto] in the kernel, the check does
+   not know which statements a thread runs, and no site gets a pass. *)
+let test_goto () : unit =
+  let jump : Code.t = Code.Sync (Sync.warp_escape Sync.Goto) in
+  let param = n_gt n (Num 3) in
+  check "a goto that the warp takes together" [ "goto" ]
+    (reasons (Code.seq (Code.If (param, jump, Skip)) site));
+  check "a goto after the site" [ "goto" ]
+    (reasons (Code.seq site (Code.If (param, jump, Skip))));
+  check "every site of the kernel" [ "goto"; "goto" ]
+    (reasons (Code.seq site (Code.seq jump (loop "i" n site))));
+  check "the verdict is not a pass" [ "not_uniform" ]
+    (verdicts (Code.seq site jump))
+
 (* In a block of 32 by 8 each row is a warp. The check needs the block
    size for that: without it, it has no relation between the row and the
    warp. *)
@@ -185,6 +199,7 @@ let () =
           ("warp index", `Quick, test_warp_index);
           ("sites", `Quick, test_sites);
           ("escapes", `Quick, test_escapes);
+          ("goto", `Quick, test_goto);
           ("rows", `Quick, test_rows);
         ] );
     ]

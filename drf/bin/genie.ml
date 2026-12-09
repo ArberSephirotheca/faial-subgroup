@@ -65,7 +65,7 @@ let bexp_signedness (sign : Variable.t -> Signedness.t) (b : Exp.bexp)
 
 let ordinary_kernel_exn : App.kernel -> Kernel.t = function
   | App.Ordinary_kernel kernel -> kernel
-  | App.Subgroup_kernel _ ->
+  | App.Subgroup_kernel _ | App.Warp_kernel _ ->
       invalid_arg "faial-genie does not support subgroup kernels"
 
 let ordinary_kernels (app : App.t) : Kernel.t list =

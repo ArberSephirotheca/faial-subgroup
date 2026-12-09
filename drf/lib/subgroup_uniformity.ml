@@ -6,10 +6,27 @@ type error = Subgroup_config_error of SM.Target_config.error
 let error_to_string : error -> string = function
   | Subgroup_config_error error -> SM.Target_config.error_to_string error
 
-type violation_kind = Non_uniform_control
+(* Why a part of a subgroup can reach a site without the rest: the
+   conditions and loops around the site differ between its threads, or a
+   thread can leave the code before the site ([return], [break],
+   [continue]) where another does not. *)
+type violation_kind = Non_uniform_control | Non_uniform_exit of string
 
 let violation_kind_to_string : violation_kind -> string = function
   | Non_uniform_control -> "non_uniform_control"
+  | Non_uniform_exit exit ->
+      "non_uniform_" ^ String.map (fun c -> if c = ' ' then '_' else c) exit
+
+(* Why the check has no answer for a site. [Unmodeled_goto]: the kernel has
+   a [goto], whose jump the protocol does not have, so the check cannot say
+   which threads reach the site. [Unmodeled_mask]: the operation has a mask
+   that is not the constant full mask, so it names a part of the warp, and
+   the rule is for the complete warp. *)
+type unsupported_kind = Unmodeled_goto | Unmodeled_mask
+
+let unsupported_kind_to_string : unsupported_kind -> string = function
+  | Unmodeled_goto -> "goto_not_modeled"
+  | Unmodeled_mask -> "mask_not_full"
 
 (* A CUDA warp operation that part of a warp reaches is undefined. A Vulkan
    (GLSL) subgroup operation acts on the invocations that reach it, so there
@@ -19,11 +36,14 @@ type outcome =
   | Site_drf
   | Site_undefined_behavior of violation_kind
   | Site_partial_participation of violation_kind
+  (* No answer: not a pass, and not a finding. *)
+  | Site_unsupported of unsupported_kind
 
 type verdict =
   | Subgroup_uniformity_drf
   | Subgroup_uniformity_undefined_behavior
   | Subgroup_uniformity_partial_participation
+  | Subgroup_uniformity_unsupported
 
 type memory_component = Memory_drf | Memory_not_drf
 type full_verdict = Drf_full | Not_drf | Partial_participation
@@ -32,6 +52,9 @@ type operation =
   | Op_subgroup_barrier
   | Op_subgroup_collective of SM.Collective.kind
   | Op_matrix_collective of SM.Matrix.collective_kind
+  (* A CUDA warp collective that the participation check on the protocol
+     reports; the label of its site has the name of the operation. *)
+  | Op_warp_collective
 
 type proof_method = Structural | Semantic
 
@@ -83,26 +106,35 @@ let site_result_proof_method (site : site_result) : proof_method option =
 
 let outcome_is_drf : outcome -> bool = function
   | Site_drf -> true
-  | Site_undefined_behavior _ | Site_partial_participation _ -> false
+  | Site_undefined_behavior _ | Site_partial_participation _
+  | Site_unsupported _ ->
+      false
 
 let verdict_is_drf : verdict -> bool = function
   | Subgroup_uniformity_drf -> true
   | Subgroup_uniformity_undefined_behavior
-  | Subgroup_uniformity_partial_participation ->
+  | Subgroup_uniformity_partial_participation
+  | Subgroup_uniformity_unsupported ->
       false
 
+(* A finding at one site comes before a site without an answer. *)
 let function_verdict (result : function_result) : verdict =
   let has f = List.exists (fun site -> f site.outcome) result.sites in
   if has (function Site_undefined_behavior _ -> true | _ -> false) then
     Subgroup_uniformity_undefined_behavior
   else if has (function Site_partial_participation _ -> true | _ -> false)
   then Subgroup_uniformity_partial_participation
+  else if has (function Site_unsupported _ -> true | _ -> false) then
+    Subgroup_uniformity_unsupported
   else Subgroup_uniformity_drf
 
 let compose (memory : memory_component) (subgroup : verdict) : full_verdict =
   match (memory, subgroup) with
   | Memory_drf, Subgroup_uniformity_drf -> Drf_full
-  | Memory_not_drf, _ | _, Subgroup_uniformity_undefined_behavior -> Not_drf
+  | Memory_not_drf, _
+  | _, Subgroup_uniformity_undefined_behavior
+  | _, Subgroup_uniformity_unsupported ->
+      Not_drf
   | Memory_drf, Subgroup_uniformity_partial_participation ->
       Partial_participation
 
@@ -110,6 +142,7 @@ let verdict_to_string : verdict -> string = function
   | Subgroup_uniformity_drf -> "drf"
   | Subgroup_uniformity_undefined_behavior -> "undefined_behavior"
   | Subgroup_uniformity_partial_participation -> "partial_participation"
+  | Subgroup_uniformity_unsupported -> "unsupported"
 
 let memory_component_to_string : memory_component -> string = function
   | Memory_drf -> "drf"
@@ -122,7 +155,7 @@ let full_verdict_to_string : full_verdict -> string = function
 
 let operation_to_string : operation -> string = function
   | Op_subgroup_barrier -> "subgroup_barrier"
-  | Op_subgroup_collective _ -> "subgroup_collective"
+  | Op_subgroup_collective _ | Op_warp_collective -> "subgroup_collective"
   | Op_matrix_collective kind ->
       "matrix<" ^ SM.Matrix.collective_kind_to_string kind ^ ">"
 
@@ -136,6 +169,8 @@ let outcome_to_string : outcome -> string = function
       "ub(reason=" ^ violation_kind_to_string reason ^ ")"
   | Site_partial_participation reason ->
       "partial_participation(reason=" ^ violation_kind_to_string reason ^ ")"
+  | Site_unsupported reason ->
+      "unsupported(reason=" ^ unsupported_kind_to_string reason ^ ")"
 
 let site_result_to_string (site : site_result) : string =
   let proof =

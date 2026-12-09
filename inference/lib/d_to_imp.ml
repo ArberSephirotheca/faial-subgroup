@@ -115,10 +115,44 @@ let warp_operation (func : D_lang.Expr.t) (args : D_lang.Expr.t list) :
 
 let mark_warp_barriers ?(sites = false) (program : D_lang.Program.t) :
     D_lang.Program.t =
-  let rec literal_full : D_lang.Expr.t -> bool = function
-    | IntegerLiteral v -> v land 0xffffffff = 0xffffffff
-    | Convert { arg; _ } -> literal_full arg
-    | _ -> false
+  (* The value of a constant expression, for the usual ways to write the
+     full mask: [0xffffffff], [~0], [-1], [(1ull << 32) - 1], with casts.
+     A cast has the value in its type ([(unsigned char)-1] is 255, which is
+     not a full mask). *)
+  let rec constant : D_lang.Expr.t -> int option = function
+    | IntegerLiteral v | CharacterLiteral v -> Some v
+    | Convert { arg; ty } ->
+        Option.bind (constant arg) (fun v ->
+            Option.bind (Ty.to_scalar ty) (Scalar.reduce v))
+    | UnaryOperator { opcode = "~"; child; _ } ->
+        Option.map lnot (constant child)
+    | UnaryOperator { opcode = "-"; child; _ } ->
+        Option.map Int.neg (constant child)
+    | UnaryOperator { opcode = "+"; child; _ } -> constant child
+    | BinaryOperator { opcode; lhs; rhs; ty } -> (
+        (* A shift by the width of its type or more is undefined:
+           [1ull << 32] has a value, [1 << 32] does not. *)
+        let width =
+          match Ty.to_scalar ty with
+          | Some s when Scalar.is_int s -> min 62 (8 * Scalar.sizeof s)
+          | Some _ | None -> 0
+        in
+        match (constant lhs, constant rhs) with
+        | Some l, Some r -> (
+            match opcode with
+            | "+" -> Some (l + r)
+            | "-" -> Some (l - r)
+            | "|" -> Some (l lor r)
+            | "<<" when l >= 0 && r >= 0 && r < width -> Some (l lsl r)
+            | _ -> None)
+        | _ -> None)
+    | _ -> None
+  in
+  (* The mask parameter has 32 bits. *)
+  let literal_full (e : D_lang.Expr.t) : bool =
+    match constant e with
+    | Some v -> v land 0xffffffff = 0xffffffff
+    | None -> false
   in
   let full_const (d : D_lang.Decl.t) : bool =
     Ty.is_const d.ty
@@ -155,10 +189,21 @@ let mark_warp_barriers ?(sites = false) (program : D_lang.Program.t) :
       (Variable.Set.union (names no) params)
   in
   let stmt_with (masks : Variable.Set.t) : D_lang.Stmt.t -> D_lang.Stmt.t =
-    let rec full_mask : D_lang.Expr.t -> bool = function
+    (* A conversion to an integer type of 32 bits or more keeps the 32
+       bits of a mask. A narrower one does not: [(unsigned char)m] names
+       eight lanes. *)
+    let keeps_mask (ty : Ty.t) : bool =
+      match Ty.to_scalar ty with
+      | Some s -> Scalar.is_int s && Scalar.sizeof s >= 4
+      | None -> false
+    in
+    let rec full_mask (e : D_lang.Expr.t) : bool =
+      literal_full e
+      ||
+      match e with
       | Ident v -> Variable.Set.mem v.name masks
-      | Convert { arg; _ } -> full_mask arg
-      | e -> literal_full e
+      | Convert { arg; ty } -> keeps_mask ty && full_mask arg
+      | _ -> false
     in
     let marked (args : D_lang.Expr.t list) : bool =
       match args with [] -> true | [ mask ] -> full_mask mask | _ -> false
@@ -932,7 +977,10 @@ module Make (L : Logger) = struct
   let ref_result (x : Variable.t) : Variable.t =
     Variable.update_name (fun n -> "@ref_" ^ n) x
 
-  let infer_stmt ~(private_scalars : Ty.t option Variable.Map.t)
+  (* [~jumps:true] keeps a mark at each [goto] ([Sync.Goto]), for the
+     protocol that the participation check reads. *)
+  let infer_stmt ?(jumps = false)
+      ~(private_scalars : Ty.t option Variable.Map.t)
       ~(decomposed : Variable.Set.t)
       ~(regions : Memory.t Variable.Map.t) (ctx : Context.t) :
       D_lang.Stmt.t -> Imp.Infer_stmt.t =
@@ -1724,7 +1772,7 @@ module Make (L : Logger) = struct
           Infer_stmt.Assign { var; ty; data }
       | ContinueStmt -> Continue
       | BreakStmt -> Break
-      | GotoStmt -> Skip
+      | GotoStmt -> if jumps then Sync (Sync.warp_escape Sync.Goto) else Skip
       (* A vector-constructor return [return make_uintN(a, ...)] cannot
          be a single scalar return value, so lower it to per-lane
          assignments on a synthetic return variable and return that
@@ -2086,7 +2134,8 @@ module Make (L : Logger) = struct
           in
           List.fold_left add_decl locals decls, stmt)
         k.code initial in
-      infer_stmt ~private_scalars ~decomposed ~regions ctx k.code
+      infer_stmt ~jumps:warp_escapes ~private_scalars ~decomposed ~regions ctx
+        k.code
       |> Imp.Atomic_seed_read.rewrite
       |> Infer_stmt.infer ~helper:(k.attribute = Auxiliary) ~escapes:warp_escapes
     in

@@ -158,14 +158,18 @@ let tests =
     ("racy-loop-assume.cu",
       ["--subgroup-size=32"; "--assume"; "binder=i: i == threadIdx.x"], 0);
     (* Kernel-scoped assumptions retain the new upstream syntax. A typo
-       must not silently drop a fact, and binder facts must not be lifted
-       into global subgroup preconditions. *)
+       must not silently drop a fact. A binder fact goes to its loop in the
+       protocol of a warp kernel, as it does for an ordinary kernel (the
+       source collector refused it); a binder that the kernel does not
+       have is still an error. *)
     ("drf-subgroup-shuffle-syncwarp.cu",
       ["--subgroup-size=32"; "--block-dim=32"; "--assume"; "blockDim.x == 32"], 0);
     ("racy-subgroup-shuffle.cu",
       ["--subgroup-size=32"; "--block-dim=32"; "--assume"; "unknown_fact == 0"], 123);
     ("drf-subgroup-repeated-barrier.cu",
-      ["--subgroup-size=32"; "--block-dim=32"; "--assume"; "binder=iteration: iteration >= 0"], 123);
+      ["--subgroup-size=32"; "--block-dim=32"; "--assume"; "binder=iteration: iteration >= 0"], 0);
+    ("drf-subgroup-repeated-barrier.cu",
+      ["--subgroup-size=32"; "--block-dim=32"; "--assume"; "binder=nosuch: nosuch >= 0"], 123);
     ("drf-subgroup-shuffle-syncwarp.cu",
       ["--subgroup-size=32"; "--block-dim=32"; "--stop-at=map"], 123);
     ( "drf-subgroup-shuffle-syncwarp.cu",
@@ -254,6 +258,98 @@ let tests =
       1 );
     ( "drf-subgroup-conditional-syncwarp.cu",
       [ "--subgroup-size=32"; "--block-dim=32" ],
+      0 );
+    (* The protocol decides which threads take part in a warp operation:
+       an operation needs the complete warp, in the same loop iteration. A
+       thread that left with break, return or continue is absent from the
+       operations it jumped over. The source collector stopped the whole
+       file on a break or continue that depends on the lane, and did not
+       see a return in a loop or in a helper. *)
+    ( "racy-subgroup-shuffle-break.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "drf-subgroup-shuffle-uniform-break.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      0 );
+    ( "racy-subgroup-shuffle-return-in-loop.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "racy-subgroup-shuffle-helper-return.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "drf-subgroup-shuffle-then-continue.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      0 );
+    ( "racy-subgroup-continue-before-shuffle.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    (* The protocol has no jump, so a goto in the kernel or in a helper it
+       calls leaves every warp operation of the kernel without an answer:
+       participation is unsupported, which is not a pass. *)
+    ( "unsupported-subgroup-goto.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "unsupported-subgroup-helper-goto.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    (* The mask of a warp operation must be the constant full mask, in one
+       of its spellings. With another mask the operation names a part of
+       the warp: participation is unsupported for the kernel, and its
+       memory verdict stays (the source collector stopped the whole file).
+       A conversion to a type narrower than 32 bits cuts the mask. *)
+    ( "drf-subgroup-shuffle-mask-forms.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      0 );
+    ( "unsupported-subgroup-partial-mask.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "unsupported-subgroup-narrow-mask.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "unsupported-subgroup-parameter-mask.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    ( "unsupported-subgroup-shift-mask.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    (* A kernel with such a mask does not stop the other kernels of its
+       file. *)
+    ( "unsupported-subgroup-mask-other-kernel.cu",
+      [ "--subgroup-size=32"; "--block-dim=32"; "--kernel"; "full" ],
+      0 );
+    ( "unsupported-subgroup-mask-other-kernel.cu",
+      [ "--subgroup-size=32"; "--block-dim=32" ],
+      1 );
+    (* The warp of a thread comes from the block size of the launch, given
+       as an option or as an assumption: a row of 32 threads is one warp,
+       and a row of 16 is half of one. *)
+    ( "racy-subgroup-row-shuffle.cu",
+      [ "--subgroup-size=32"; "--block-dim=[32,8]" ],
+      0 );
+    ( "racy-subgroup-row-shuffle.cu",
+      [ "--subgroup-size=32"; "--block-dim=[16,8]" ],
+      1 );
+    ( "racy-subgroup-row-shuffle.cu",
+      [
+        "--subgroup-size=32";
+        "--all-dims";
+        "--assume";
+        "blockDim.x == 32 && blockDim.y == 8 && blockDim.z == 1";
+      ],
+      0 );
+    ( "racy-subgroup-row-shuffle.cu",
+      [
+        "--subgroup-size=32";
+        "--all-dims";
+        "--assume";
+        "blockDim.x == 16 && blockDim.y == 8 && blockDim.z == 1";
+      ],
+      1 );
+    (* A helper that only the first warp calls: the condition is on the warp
+       index, and each lane writes its own element (the source collector
+       gave a race here, with the helper's parameter free). *)
+    ( "drf-subgroup-warp-guard-helper.cu",
+      [ "--subgroup-size=32"; "--block-dim=64" ],
       0 );
     (* A data-race free example as long as the analysis understands typedefs. *)
     ("drf-typedef.cu", [], 0);

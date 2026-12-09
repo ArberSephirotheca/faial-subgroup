@@ -358,7 +358,9 @@ let test_thread_yz_control_requires_config () : unit =
        (function
          | Uniformity.Site_undefined_behavior Uniformity.Non_uniform_control ->
              true
-         | Uniformity.Site_drf | Uniformity.Site_partial_participation _ ->
+         | Uniformity.Site_undefined_behavior (Uniformity.Non_uniform_exit _)
+         | Uniformity.Site_drf | Uniformity.Site_partial_participation _
+         | Uniformity.Site_unsupported _ ->
              false)
        outcomes);
   Alcotest.(check string)
@@ -414,7 +416,9 @@ let test_lane_and_unknown_local_control_are_non_uniform () : unit =
        (function
          | Uniformity.Site_undefined_behavior Uniformity.Non_uniform_control ->
              true
-         | Uniformity.Site_drf | Uniformity.Site_partial_participation _ ->
+         | Uniformity.Site_undefined_behavior (Uniformity.Non_uniform_exit _)
+         | Uniformity.Site_drf | Uniformity.Site_partial_participation _
+         | Uniformity.Site_unsupported _ ->
              false)
        outcomes)
 

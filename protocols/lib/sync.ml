@@ -44,14 +44,17 @@ and site = { operation : string; full_mask : bool }
    innermost loop. [Leave n] is a [return] in a helper function: the thread
    leaves the code of that call, up to the point [Rejoin n] at its end. A
    thread that leaves is absent from the warp sites that it does not run,
-   so the participation check must know where threads can leave. *)
-and escape = Return | Break | Continue | Leave of int
+   so the participation check must know where threads can leave. [Goto] is
+   a [goto]: the protocol does not have the jump, so the check cannot say
+   which code a thread runs after it. *)
+and escape = Return | Break | Continue | Leave of int | Goto
 
 let escape_to_string : escape -> string = function
   | Return -> "return"
   | Break -> "break"
   | Continue -> "continue"
   | Leave _ -> "helper return"
+  | Goto -> "goto"
 
 let syncthreads_id : Exp.nexp = Exp.Num 0
 
