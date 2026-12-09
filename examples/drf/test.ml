@@ -444,6 +444,31 @@ let tests =
        is [blockDim.x - 1]. *)
     ("racy-unsigned-difference-int-plus-size.cu", [ "--block-dim=64" ], 1);
     ("drf-unsigned-difference-ring.cu", [ "--block-dim=64" ], 0);
+    (* The operand that [&&], [||] or [?:] can skip runs only when the
+       operator reaches it. Its increment or assignment ran for every
+       thread, and its call too (a false alarm); a call with no value in an
+       arm of [?:] did not run at all. *)
+    ("racy-short-circuit-increment.cu", [], 1);
+    ("racy-short-circuit-or-assign.cu", [], 1);
+    ("racy-conditional-increment.cu", [], 1);
+    ("racy-short-circuit-nested.cu", [], 1);
+    ("drf-short-circuit-increment.cu", [], 0);
+    ("racy-short-circuit-call.cu", [], 1);
+    ("drf-short-circuit-call.cu", [], 0);
+    ("drf-conditional-calls.cu", [], 0);
+    ("drf-short-circuit-loop-call.cu", [], 0);
+    ("racy-conditional-void-call.cu", [], 1);
+    ("drf-conditional-void-call.cu", [], 0);
+    (* The operator reads its first operand once: an effect of the operand
+       that it can skip does not change which operand runs, or the value.
+       An arm whose value is a pointer has its assignment under the
+       condition too. *)
+    ("racy-short-circuit-left-reread.cu", [], 1);
+    ("drf-short-circuit-left-reread.cu", [], 0);
+    ("racy-short-circuit-or-increment.cu", [], 1);
+    ("racy-conditional-reread.cu", [], 1);
+    ("racy-conditional-one-arm.cu", [], 1);
+    ("racy-conditional-pointer-arm-assign.cu", [], 1);
     (* A member reached through an address computed from a name,
        [(r + i)->a], [( *r).a], [(&r[i])->a], is memory; a store or a read
        of it left no access. A target faial cannot name is rejected. *)

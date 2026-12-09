@@ -1786,6 +1786,112 @@ let rec stamp_guard (g : Expr.t) (s : Stmt.t) : Stmt.t =
 
 let capture (m : 'a state) : Stmt.t * 'a = State.run m Stmt.Skip
 
+let has_call (e : Expr.t) : bool =
+  Expr.find_map
+    (function
+      | Expr.CallExpr _ | CXXOperatorCallExpr _ -> Some ()
+      | _ -> None)
+    e
+  |> Option.is_some
+
+(* Whether [stamp_guard] covers all of [s]: its only effects are memory
+   accesses. A declaration whose value has no call only names a value. *)
+let rec guard_covers : Stmt.t -> bool = function
+  | Skip | ReadAccessStmt _ | WriteAccessStmt _ | AtomicAccessStmt _ -> true
+  | Seq (a, b) -> guard_covers a && guard_covers b
+  | DeclStmt ds ->
+      List.for_all
+        (fun (d : Decl.t) ->
+          match d.init with
+          | None -> true
+          | Some init -> not (List.exists has_call (Init.to_exp init)))
+        ds
+  | _ -> false
+
+(* A value that a variable of its own can hold: [under] gives it one. A
+   pointer or a structure is not one: what a variable assigned in a branch
+   points to is not always known later. *)
+let plain_value (ty : Ty.t) : bool =
+  not
+    (Ty.is_array_or_pointer ty || Ty.is_struct ty || Ty.is_reference ty
+   || Ty.is_function ty)
+
+(* An operand as the truth value that [&&], [||] and [?:] read. *)
+let truth (e : Expr.t) : Expr.t =
+  if plain_value (Expr.to_type e) then e
+  else
+    BinaryOperator
+      { lhs = e; opcode = "!="; rhs = IntegerLiteral 0; ty = J_type.bool }
+
+(* A variable with the truth value of [e], read once, here. *)
+let once (e : Expr.t) : Expr.t state =
+  let e = truth e in
+  let ty = Expr.to_type e in
+  let* x = AccessState.add_expr e ty in
+  return (Expr.ident ~ty x)
+
+(* Whether [s] gives a variable a new value: it has a statement other than
+   an access or a declaration. A call is in a declaration; a variable that
+   it can change is unknown after it, which is safe to read again. *)
+let rec changes : Stmt.t -> bool = function
+  | Skip | ReadAccessStmt _ | WriteAccessStmt _ | AtomicAccessStmt _
+  | DeclStmt _ ->
+      false
+  | Seq (a, b) -> changes a || changes b
+  | _ -> true
+
+(* The operand of [&&], [||] or [?:] that the operator can skip, when it
+   has an effect that a guard on its accesses does not cover (a call, an
+   assignment, [i++]): [pre] must run only when [cond] holds. It goes
+   under [if (cond)], which also assigns [value], and the result is the
+   variable that holds that value. Outside the [if] the statements ran for
+   every thread: [(n > 0) && f(y)] ran [f] with [n <= 0], and
+   [c ? __shfl_sync(m, v, 0) : v] ran the shuffle for every lane.
+
+   A call with no value stays in the expression, which is that call's
+   statement when it stands alone; in an arm of [?:] it is no statement,
+   and nothing ran it. Here it becomes one, under the [if].
+
+   [cond] is read here and again by the operator, after [pre]. When [pre]
+   changes a variable ([changes]), [cond] must be a variable that holds
+   the value from before ([once]): in [i < 3 && i++ >= 0] the second
+   reading of [i < 3] saw the new [i]. *)
+let under (cond : Expr.t) (pre : Stmt.t) (value : Expr.t) : Expr.t state =
+  let ty = Expr.to_type value in
+  if Ty.is_void ty then
+    let* () =
+      AccessState.add
+        (IfStmt
+           { cond; then_stmt = Stmt.seq pre (SExpr value); else_stmt = Skip })
+    in
+    return (Expr.IntegerLiteral 0)
+  else
+    let* x =
+      AccessState.add_var (Expr.to_string value) (fun x ->
+          DeclStmt [ Decl.from_undef (Ty_variable.make ~name:x ~ty) ])
+    in
+    let target = Expr.ident ~ty x in
+    let assign : Stmt.t =
+      SExpr (BinaryOperator { lhs = target; opcode = "="; rhs = value; ty })
+    in
+    let* () =
+      AccessState.add
+        (IfStmt { cond; then_stmt = Stmt.seq pre assign; else_stmt = Skip })
+    in
+    return target
+
+(* For an operand whose value no variable of ours can hold: each of its
+   statements under [cond], one by one, so that the names it declares stay
+   in scope for the value. A declaration stays as it is, so a call in one
+   runs for every thread, which only adds accesses. [cond] must be a
+   variable ([once]): a statement can change what the next one reads. *)
+let rec guard_each (cond : Expr.t) : Stmt.t -> Stmt.t = function
+  | Seq (a, b) -> Seq (guard_each cond a, guard_each cond b)
+  | (Skip | DeclStmt _) as s -> s
+  | (ReadAccessStmt _ | WriteAccessStmt _ | AtomicAccessStmt _) as s ->
+      stamp_guard cond s
+  | s -> IfStmt { cond; then_stmt = s; else_stmt = Skip }
+
 let to_subscript : C_lang.Expr.t -> C_lang.Expr.c_array_subscript option =
   let cell (x : Decl_expr.t) (rhs : C_lang.Expr.t) :
       C_lang.Expr.c_array_subscript option =
@@ -2102,16 +2208,20 @@ let rec rewrite_exp (c : C_lang.Expr.t) : Expr.t state =
       rewrite_read a
   | SizeOfExpr ty -> return (SizeOfExpr ty)
   | RecoveryExpr ty -> return (RecoveryExpr ty)
-  | BinaryOperator { lhs; rhs; opcode = "&&"; ty } ->
+  | BinaryOperator { lhs; rhs; opcode = ("&&" | "||") as opcode; ty } ->
       let* lhs = rewrite_exp lhs in
       let rhs_pre, rhs = capture (rewrite_exp rhs) in
-      let* () = AccessState.add (stamp_guard lhs rhs_pre) in
-      return (BinaryOperator { lhs; rhs; opcode = "&&"; ty })
-  | BinaryOperator { lhs; rhs; opcode = "||"; ty } ->
-      let* lhs = rewrite_exp lhs in
-      let rhs_pre, rhs = capture (rewrite_exp rhs) in
-      let* () = AccessState.add (stamp_guard (not_ lhs) rhs_pre) in
-      return (BinaryOperator { lhs; rhs; opcode = "||"; ty })
+      (* The right operand runs when the left one does not decide. *)
+      let runs (lhs : Expr.t) : Expr.t =
+        if opcode = "&&" then lhs else not_ lhs
+      in
+      if guard_covers rhs_pre then
+        let* () = AccessState.add (stamp_guard (runs lhs) rhs_pre) in
+        return (BinaryOperator { lhs; rhs; opcode; ty })
+      else
+        let* lhs = if changes rhs_pre then once lhs else return lhs in
+        let* rhs = under (runs lhs) rhs_pre (truth rhs) in
+        return (BinaryOperator { lhs; rhs; opcode; ty })
   | BinaryOperator { lhs; rhs; opcode; ty } ->
       let* lhs = rewrite_exp lhs in
       let* rhs = rewrite_exp rhs in
@@ -2120,9 +2230,32 @@ let rec rewrite_exp (c : C_lang.Expr.t) : Expr.t state =
       let* cond = rewrite_exp cond in
       let then_pre, then_expr = capture (rewrite_exp then_expr) in
       let else_pre, else_expr = capture (rewrite_exp else_expr) in
-      let* () = AccessState.add (stamp_guard cond then_pre) in
-      let* () = AccessState.add (stamp_guard (not_ cond) else_pre) in
-      return (ConditionalOperator { cond; then_expr; else_expr; ty })
+      (* An arm with no effect but its accesses, and no call without a
+         value, needs only the guard on them. *)
+      let simple (pre : Stmt.t) (value : Expr.t) : bool =
+        guard_covers pre
+        && not (Ty.is_void (Expr.to_type value) && has_call value)
+      in
+      if simple then_pre then_expr && simple else_pre else_expr then
+        let* () = AccessState.add (stamp_guard cond then_pre) in
+        let* () = AccessState.add (stamp_guard (not_ cond) else_pre) in
+        return (ConditionalOperator { cond; then_expr; else_expr; ty })
+      else
+        (* One arm runs, as the condition says before either does. *)
+        let* cond = once cond in
+        let arm (runs : Expr.t) (pre : Stmt.t) (value : Expr.t) : Expr.t state =
+          let ty = Expr.to_type value in
+          if simple pre value then
+            let* () = AccessState.add (stamp_guard runs pre) in
+            return value
+          else if Ty.is_void ty || plain_value ty then under runs pre value
+          else
+            let* () = AccessState.add (guard_each runs pre) in
+            return value
+        in
+        let* then_expr = arm cond then_pre then_expr in
+        let* else_expr = arm (not_ cond) else_pre else_expr in
+        return (ConditionalOperator { cond; then_expr; else_expr; ty })
   | Convert { arg; ty } ->
       let* arg = rewrite_exp arg in
       return (Convert { arg; ty })
