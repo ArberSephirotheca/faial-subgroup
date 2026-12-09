@@ -177,6 +177,28 @@ let constants (k : t) =
   in
   constants k.pre []
 
+(* The block size of the launch, when the kernel has all of it: the size
+   that was set, or the one that the precondition fixes (an assumption
+   [blockDim.x == 64 && blockDim.y == 2 && blockDim.z == 1]).
+   [inline_globals] replaces such names by their numbers, in the
+   precondition too. A formula that is written with the names after that
+   has them free; the warp relation is one (it divides the linear thread
+   id, which has [blockDim.x] and [blockDim.y], by the warp size). So read
+   the size before. *)
+let launch_block_dim (k : t) : Dim3.t option =
+  match k.block_dim with
+  | Some d -> Some d
+  | None -> (
+      let fixed = constants k in
+      let dim (x : Variable.t) : int option =
+        List.assoc_opt (Variable.name x) fixed
+      in
+      match
+        (dim Variable.bdim_x, dim Variable.bdim_y, dim Variable.bdim_z)
+      with
+      | Some x, Some y, Some z -> Some (Dim3.make ~x ~y ~z ())
+      | _ -> None)
+
 let filter_access (f : Access.t -> bool) (k : t) : t =
   { k with code = Code.filter (function Access a -> f a | _ -> true) k.code }
 

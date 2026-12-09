@@ -807,6 +807,14 @@ let prepare_pre (arch : Architecture.t) (a : t) (k : Kernel.t) : Kernel.t =
   (* 1.2 optionally pin unreferenced launch dimensions to 1 *)
   |> if a.assume_dims then Protocols.Kernel.add_dim_assumptions else Fun.id
 
+(* The block size of the launch of [k]: the one of [--block-dim], or the
+   one that the assumptions fix. The warp rule needs it as numbers, and
+   [map_stage] removes the names that an assumption fixes, so it is read
+   from the precondition before that. *)
+let launch_block_dim (arch : Architecture.t) (a : t) (k : Kernel.t) :
+    Dim3.t option =
+  Protocols.Kernel.launch_block_dim (prepare_pre arch a k)
+
 (* The MAP kernel: the protocol with the launch and the user's assumptions
    applied, before anything is rewritten for the solver. It is what
    [--show-map] prints and what [--export-protocol] writes, so it is built
@@ -987,10 +995,11 @@ let run (a : t) : App_analysis.t list =
   | [] -> ());
   let check_ordinary_kernel (options : t) arch (kernel : Protocols.Kernel.t) :
       App_analysis.ordinary =
+    let block_dim = launch_block_dim arch options kernel in
     let report =
       kernel |> translate arch options
       |> Symbexp.translate
-           ~memory_model:{ options.memory_model with block_dim = options.block_dim }
+           ~memory_model:{ options.memory_model with block_dim }
            arch
       |> Symbexp.add_rel_index (N_rel.Le Signedness.Signed) options.le_index
       |> Symbexp.add_rel_index (N_rel.Ge Signedness.Signed) options.ge_index

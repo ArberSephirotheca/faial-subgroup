@@ -238,10 +238,45 @@ let add_to_kernel_tests : unit Alcotest.test_case list =
         | Error _ -> () );
   ]
 
+(* The block size of the launch can come from assumptions on the
+   precondition, when they fix all of it. *)
+let launch_block_dim_tests : unit Alcotest.test_case list =
+  let assume (dims : (Variable.t * int) list) (k : Kernel.t) : Kernel.t =
+    List.fold_left
+      (fun k (x, n) ->
+        match Assumption.add_to_kernel (pre_a (n_eq (Var x) (Num n))) k with
+        | Ok k -> k
+        | Error e -> Alcotest.fail e)
+      k dims
+  in
+  let kernel () : Kernel.t =
+    Kernel.apply_arch Architecture.Block (mk_kernel (access (Num 0)))
+  in
+  let size (k : Kernel.t) : string =
+    Option.fold ~none:"none" ~some:Dim3.to_string (Kernel.launch_block_dim k)
+  in
+  let x, y, z = Variable.(bdim_x, bdim_y, bdim_z) in
+  let check (name : string) (expected : string) (k : Kernel.t) =
+    (name, `Quick, fun () -> Alcotest.(check string) name expected (size k))
+  in
+  [
+    check "assumptions that fix all of the block size"
+      (Dim3.to_string (Dim3.make ~x:64 ~y:2 ~z:1 ()))
+      (assume [ (x, 64); (y, 2); (z, 1) ] (kernel ()));
+    check "assumptions that fix a part of it" "none"
+      (assume [ (x, 64); (y, 2) ] (kernel ()));
+    check "no assumption" "none" (kernel ());
+    check "the block size that was set comes first"
+      (Dim3.to_string (Dim3.make ~x:32 ()))
+      (assume [ (x, 64); (y, 2); (z, 1) ]
+         (Kernel.try_set_block_dim (Some (Dim3.make ~x:32 ())) (kernel ())));
+  ]
+
 let () =
   Alcotest.run "Assumption"
     [
       ("to_string", to_string_tests);
       ("add_to_code", add_to_code_tests);
       ("add_to_kernel", add_to_kernel_tests);
+      ("launch_block_dim", launch_block_dim_tests);
     ]
