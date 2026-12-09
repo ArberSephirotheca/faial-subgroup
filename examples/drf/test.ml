@@ -222,6 +222,25 @@ let tests =
     ( "drf-subgroup-syncwarp-block-64x2.cu",
       [ "--subgroup-size=32"; "--block-dim=[64,2]" ],
       0 );
+    (* The same when an assumption gives the block size: the warp rule
+       needs the numbers then too (the names were free before, which
+       broke the 64 by 2 rows into other warps). *)
+    ( "racy-subgroup-syncwarp-block-48x2.cu",
+      [
+        "--subgroup-size=32";
+        "--all-dims";
+        "--assume";
+        "blockDim.x == 48 && blockDim.y == 2 && blockDim.z == 1";
+      ],
+      1 );
+    ( "drf-subgroup-syncwarp-block-64x2.cu",
+      [
+        "--subgroup-size=32";
+        "--all-dims";
+        "--assume";
+        "blockDim.x == 64 && blockDim.y == 2 && blockDim.z == 1";
+      ],
+      0 );
     ( "racy-subgroup-y-branch-syncwarp.cu",
       [ "--subgroup-size=32"; "--block-dim=[16,2]" ],
       1 );
